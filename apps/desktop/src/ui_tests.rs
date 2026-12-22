@@ -337,10 +337,10 @@ fn keyboard_controls_and_scaled_layout_remain_usable() {
         .unwrap();
     let observed = Rc::new(RefCell::new(0.0));
     let changed = Rc::clone(&observed);
-    window.on_change_volume(move |value| *changed.borrow_mut() = value);
+    window.on_seek_relative(move |value| *changed.borrow_mut() = value);
     volume.mock_single_click(slint::platform::PointerEventButton::Left);
     send_key(&window, slint::platform::Key::RightArrow);
-    assert_eq!(*observed.borrow(), 51.0);
+    assert_eq!(*observed.borrow(), 5.0);
     assert!(volume.absolute_position().x + volume.size().width <= 760.0);
     for label in ["Shuffle off", "Repeat off", "Mix off"] {
         let control = ElementHandle::find_by_accessible_label(&window, label)
@@ -354,7 +354,8 @@ fn keyboard_controls_and_scaled_layout_remain_usable() {
     }
     click(&window, "Equalizer");
     send_key(&window, slint::platform::Key::Space);
-    assert!(window.get_eq_expanded());
+    assert!(!window.get_eq_expanded());
+    assert_eq!(*calls.borrow(), 3);
 }
 
 /// Dispatches a complete keyboard press/release through Slint's public window API.

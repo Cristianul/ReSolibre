@@ -26,6 +26,12 @@ mod window_events;
 mod window_group;
 mod window_snap;
 
+#[cfg(all(test, target_os = "linux"))]
+mod resource_tests;
+
+#[cfg(test)]
+mod keyboard_tests;
+
 #[cfg(test)]
 mod ui_tests;
 

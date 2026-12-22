@@ -65,6 +65,8 @@ format compatibility grants no skin-redistribution rights.
 
 ## Accessibility and future clients
 
+The approved [focused shortcut map](../features/keyboard-shortcuts.md) reuses feature
+actions in every application host; editors retain typing and there are no global hooks.
 Provide keyboard controls, named buttons, slider increments and accessible
 state independent of bitmap text. Verify long/Unicode filenames, IME input,
 focus restoration and DPI/scaling. Keep classic controls usable at supported

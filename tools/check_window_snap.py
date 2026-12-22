@@ -50,6 +50,7 @@ def run_child():
         ("drawer_tests::native_drawer_animation", "2", "drawer-2x.log", False),
         ("playlist_window::interaction_tests::native_note_animation", "1", "note-animation.log", False),
         ("window_group::native_tests::native_click_raise_journey", "1", "click-raise.log", False),
+        ("window_group::native_tests::native_minimize_journey", "1", "minimize.log", False),
         ("window_group::native_tests::native_activation_journey", "1", "activation.log", False),
         ("window_snap::native_tests::native_snap_journey", "1", "native-1x.log", False),
         ("window_snap::native_tests::native_snap_journey", "2", "native-2x.log", False),

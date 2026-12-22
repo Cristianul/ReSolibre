@@ -174,7 +174,9 @@ impl Worker {
                         .set_paused(!self.paused || !incoming.started)?;
                 }
             }
-            Command::Volume(_)
+            Command::AdjustVolume(_)
+            | Command::ToggleMute
+            | Command::Volume(_)
             | Command::GlideVolume(_)
             | Command::Equalizer(_)
             | Command::Analyze { .. }

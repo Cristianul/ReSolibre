@@ -214,10 +214,16 @@ pub enum Command {
         generation: u64,
         seconds: f64,
     },
+    SeekRelative {
+        generation: u64,
+        seconds: i32,
+    },
     Scan {
         generation: u64,
         direction: Option<ScanDirection>,
     },
+    AdjustVolume(i32),
+    ToggleMute,
     Volume(Volume),
     GlideVolume(Volume),
     Equalizer(EqAction),

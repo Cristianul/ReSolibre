@@ -23,6 +23,9 @@ export component PlaylistPanel inherits Rectangle {
     in property <string> total-duration;
     in-out property <string> search-query;
     in-out property <bool> search-open;
+    out property <bool> text-editing: search-editor.text-editing;
+    // Open and focus the same editor from its button or an application shortcut.
+    public function open-search() { root.search-open = true; search-editor.focus-input(); }
     pure callback limit-query(string) -> string;
     // Closing search restores the full list without dispatching a playback command.
     function close-search() { root.search-query = ""; root.search-open = false; queue.focus(); }
@@ -72,11 +75,12 @@ export component PlaylistPanel inherits Rectangle {
                 reorder(id, target, after) => { root.reorder-track(id, target, after); }
             }
         }
-        if root.search-open: HorizontalLayout {
+        HorizontalLayout {
+            visible: root.search-open;
             height: 32px; spacing: 6px;
             search-editor := TextField {
                 text <=> root.search-query; label: @tr("Search library");
-                placeholder: @tr("Artist, title, album, year, disc…"); autofocus: true;
+                placeholder: @tr("Artist, title, album, year, disc…"); autofocus: root.search-open;
                 enabled: !root.closing;
                 edited(query) => { root.search-query = root.limit-query(query); }
                 dismissed => { root.close-search(); }
@@ -119,7 +123,7 @@ export component PlaylistPanel inherits Rectangle {
                 icon: @image-url("../assets/search.svg"); active: root.search-open;
                 enabled: !root.closing;
                 clicked => {
-                    if root.search-open { root.close-search(); } else { root.search-open = true; }
+                    if root.search-open { root.close-search(); } else { root.open-search(); }
                 }
             }
             Text { x: search-button.x + search-button.width + 8px; width: max(0px, parent.width - self.x); height: parent.height; horizontal-alignment: right; overflow: elide; text: (root.search-query == "" ? root.total-tracks : root.tracks.length + " / " + root.total-tracks) + @tr(" tracks") + " · " + root.total-duration; color: Theme.muted; font-size: 11px; vertical-alignment: center; }

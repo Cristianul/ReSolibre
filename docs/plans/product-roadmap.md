@@ -45,9 +45,12 @@ not a promise of first-release delivery or a new platform support claim.
 
 ## Immediate work
 
-Finish metadata persistence, cached batch analysis and startup/resource checks first.
-Next: reproduce MIX tempo-transition artifacts reported on 2026-10-23: short cracks
-at reduced BPM and voice/timbre changes while BPM rises. Diagnose before changing DSP.
+Metadata persistence and cached batch analysis now exist. User feedback on
+2026-11-06 accepts long-session playback and MIX listening quality; one isolated
+stutter/crackle remains unassigned without reproduction. Current work investigates
+[resource use](../testing/desktop-resource-validation.md), fixes grouped window
+minimize/focus and adds [focused shortcuts](../architecture/features/keyboard-shortcuts.md).
+Keep device/resource acceptance separate from this listening feedback.
 
 ## Incremental delivery
 

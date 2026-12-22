@@ -12,7 +12,8 @@ SQLite catalogs, saved playlists, tag editing or network search.
 ## Current Behavior
 
 The footer's magnifier/Search button toggles an inline editor directly above it.
-Opening focuses the editor. Typing filters all session entries live by filename,
+Opening focuses the editor. Ctrl+F shows Library if needed and focuses the same
+editor without clearing its query; ordinary typing/cursor keys remain text input. Typing filters all session entries live by filename,
 artist, title, album, album artist, date/year and disc/discnumber. Metadata arrives
 through the existing background reader; results refresh when tags become available.
 Missing/unreadable tags still allow filename/title matches.

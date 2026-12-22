@@ -2923,3 +2923,77 @@ fn assert_repeated_live_scrubbing(output: AudioOutput, fixtures: [Fixture; 2]) {
 
     close(session);
 }
+
+/// Relative volume input accumulates in the worker, clamps safely and restores mute without touching the OS mixer.
+#[test]
+fn relative_volume_and_mute_share_worker_state() {
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    for _ in 0..3 {
+        session.submit(Command::AdjustVolume(5)).unwrap();
+    }
+    let revision = session.submit(Command::ToggleMute).unwrap();
+    wait(&session, revision, |s| s.volume.percent() == 0.0);
+    let revision = session.submit(Command::ToggleMute).unwrap();
+    wait(&session, revision, |s| s.volume.percent() == 65.0);
+    let revision = session.submit(Command::AdjustVolume(i32::MAX)).unwrap();
+    wait(&session, revision, |s| s.volume.percent() == 100.0);
+    let revision = session.submit(Command::AdjustVolume(i32::MIN)).unwrap();
+    wait(&session, revision, |s| s.volume.percent() == 0.0);
+    let revision = session
+        .submit(Command::Volume(Volume::from_percent(35.0).unwrap()))
+        .unwrap();
+    wait(&session, revision, |s| s.volume.percent() == 35.0);
+    let revision = session.submit(Command::ToggleMute).unwrap();
+    wait(&session, revision, |s| s.volume.percent() == 0.0);
+    // A manual change supersedes the remembered mute level.
+    session.submit(Command::AdjustVolume(5)).unwrap();
+    let revision = session.submit(Command::ToggleMute).unwrap();
+    wait(&session, revision, |s| s.volume.percent() == 0.0);
+    let revision = session.submit(Command::ToggleMute).unwrap();
+    wait(&session, revision, |s| s.volume.percent() == 5.0);
+    close(session);
+}
+
+/// Keyboard seeks preserve pause, reject obsolete generations and never change generated source bytes.
+#[test]
+fn relative_seek_respects_generation_pause_and_start_boundary() {
+    let fixture = Fixture::new(130);
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    let revision = session
+        .submit(Command::Open(vec![fixture.path.clone()]))
+        .unwrap();
+    let playing = wait(&session, revision, |s| {
+        s.seekable && s.state == SessionState::Playing
+    });
+    let revision = session.submit(Command::TogglePause).unwrap();
+    let paused = wait(&session, revision, |s| s.state == SessionState::Paused);
+    let target = (paused.position.unwrap_or(0.0) + 5.0).max(0.0);
+    let revision = session
+        .submit(Command::SeekRelative {
+            generation: playing.generation,
+            seconds: 5,
+        })
+        .unwrap();
+    let forward = wait(&session, revision, |s| {
+        s.position
+            .is_some_and(|position| (position - target).abs() < 0.3)
+    });
+    let revision = session
+        .submit(Command::SeekRelative {
+            generation: playing.generation.wrapping_add(1),
+            seconds: 50,
+        })
+        .unwrap();
+    let unchanged = wait(&session, revision, |_| true);
+    assert!((unchanged.position.unwrap() - forward.position.unwrap()).abs() < 0.1);
+    let revision = session
+        .submit(Command::SeekRelative {
+            generation: playing.generation,
+            seconds: -100,
+        })
+        .unwrap();
+    let start = wait(&session, revision, |s| s.position.is_some_and(|p| p < 0.1));
+    assert_eq!(start.state, SessionState::Paused);
+    close(session);
+    assert_eq!(fs::read(&fixture.path).unwrap(), fixture.bytes);
+}

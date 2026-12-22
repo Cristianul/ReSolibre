@@ -6,6 +6,7 @@ export component TextField inherits FocusScope {
     in property <string> label;
     in property <string> placeholder;
     in property <bool> autofocus: false;
+    out property <bool> text-editing: input.has-focus;
     callback edited(string);
     callback dismissed();
     callback accepted();

@@ -656,6 +656,29 @@ pub fn connect(window: &PlayerWindow, controller: &Rc<RefCell<Controller>>) {
     crate::equalizer::connect(window, controller);
     crate::transport_scan::connect(window, controller);
     crate::playback_edges::connect(window, controller);
+    window.on_toggle_mute(transport(window, controller, || Command::ToggleMute));
+    let weak = window.as_weak();
+    let controls = Rc::clone(controller);
+    window.on_adjust_volume(move |delta| {
+        if let Some(window) = weak.upgrade() {
+            submit(&window, &controls, Command::AdjustVolume(delta as i32));
+        }
+    });
+    let weak = window.as_weak();
+    let controls = Rc::clone(controller);
+    window.on_seek_relative(move |delta| {
+        if let Some(window) = weak.upgrade() {
+            let generation = controls.borrow().generation;
+            submit(
+                &window,
+                &controls,
+                Command::SeekRelative {
+                    generation,
+                    seconds: delta as i32,
+                },
+            );
+        }
+    });
     window.on_play_pause(transport(window, controller, || Command::TogglePause));
     window.on_stop(transport(window, controller, || Command::Stop));
     window.on_analyze_all(transport(window, controller, || Command::AnalyzeAll));

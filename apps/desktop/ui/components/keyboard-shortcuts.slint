@@ -1,0 +1,51 @@
+export enum ShortcutAction {
+    play-pause, find, seek-forward, seek-backward, next, previous,
+    volume-up, volume-down, mute, shuffle, repeat, trim, fade, mix,
+    show-eq, enable-eq, library, open, analyze
+}
+
+// Capture application keys before focused buttons/sliders; editors retain ordinary typing.
+export component ShortcutScope inherits FocusScope {
+    in property <bool> blocked;
+    in property <bool> editing;
+    callback action(ShortcutAction);
+    focus-on-tab-navigation: false;
+    init => { root.focus(); }
+    // Holding navigation/toggle keys must not repeatedly skip tracks or flip settings.
+    function trigger(action: ShortcutAction, repeated: bool) {
+        if repeated && action != ShortcutAction.seek-forward && action != ShortcutAction.seek-backward
+            && action != ShortcutAction.volume-up && action != ShortcutAction.volume-down { return; }
+        root.action(action);
+    }
+    capture-key-pressed(event) => {
+        if root.blocked || event.modifiers.alt || event.modifiers.meta { return reject; }
+        if event.modifiers.control {
+            if event.text.to-lowercase() == "f" && !event.modifiers.shift { root.trigger(ShortcutAction.find, event.repeat); }
+            else if event.text.to-lowercase() == "e" {
+                root.trigger(event.modifiers.shift ? ShortcutAction.enable-eq : ShortcutAction.show-eq, event.repeat);
+            }
+            else if event.text.to-lowercase() == "l" && !event.modifiers.shift { root.trigger(ShortcutAction.library, event.repeat); }
+            else if event.text.to-lowercase() == "o" && !event.modifiers.shift { root.trigger(ShortcutAction.open, event.repeat); }
+            else if !root.editing && !event.modifiers.shift && event.text == Key.RightArrow { root.trigger(ShortcutAction.next, event.repeat); }
+            else if !root.editing && !event.modifiers.shift && event.text == Key.LeftArrow { root.trigger(ShortcutAction.previous, event.repeat); }
+            else { return reject; }
+            return accept;
+        }
+        if root.editing { return reject; }
+        if event.text == "+" { root.trigger(ShortcutAction.volume-up, event.repeat); }
+        else if event.modifiers.shift { return reject; }
+        else if event.text == Key.Space { root.trigger(ShortcutAction.play-pause, event.repeat); }
+        else if event.text == Key.RightArrow { root.trigger(ShortcutAction.seek-forward, event.repeat); }
+        else if event.text == Key.LeftArrow { root.trigger(ShortcutAction.seek-backward, event.repeat); }
+        else if event.text == "-" { root.trigger(ShortcutAction.volume-down, event.repeat); }
+        else if event.text == "0" { root.trigger(ShortcutAction.mute, event.repeat); }
+        else if event.text.to-lowercase() == "s" { root.trigger(ShortcutAction.shuffle, event.repeat); }
+        else if event.text.to-lowercase() == "r" { root.trigger(ShortcutAction.repeat, event.repeat); }
+        else if event.text.to-lowercase() == "t" { root.trigger(ShortcutAction.trim, event.repeat); }
+        else if event.text.to-lowercase() == "f" { root.trigger(ShortcutAction.fade, event.repeat); }
+        else if event.text.to-lowercase() == "m" { root.trigger(ShortcutAction.mix, event.repeat); }
+        else if event.text.to-lowercase() == "a" { root.trigger(ShortcutAction.analyze, event.repeat); }
+        else { return reject; }
+        return accept;
+    }
+}

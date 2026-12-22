@@ -34,6 +34,12 @@ impl ThemeChooser {
                 }
                 slint::CloseRequestResponse::KeepWindowShown
             });
+            let weak = main.as_weak();
+            window.on_shortcut(move |action| {
+                if let Some(main) = weak.upgrade() {
+                    main.invoke_shortcut(action);
+                }
+            });
             let events = crate::window_events::WindowEvents::new(window.window());
             crate::window_group::WindowGroup::watch(&self.windows, &window, &events);
             self.window = Some(window);

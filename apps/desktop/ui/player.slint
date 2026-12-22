@@ -1,3 +1,5 @@
+import { ShortcutScope, ShortcutAction } from "components/keyboard-shortcuts.slint";
+export { ShortcutAction }
 import { EqPresetDialog } from "components/eq-preset-dialog.slint";
 import { AppMenu, ResetDialog } from "components/app-menu.slint";
 import { ImportMenu } from "components/import-menu.slint";
@@ -208,242 +210,279 @@ export component PlayerWindow inherits Window {
         root.title-group-moving = false;
     }
 
-    // Passive chassis, readouts and EQ gaps move the window; later controls keep pointer priority.
-    WindowDragArea {
-        x: 6px; y: 6px; width: root.width - 12px; height: root.height - 12px;
-        movable: root.passive-drag-enabled;
-        begin-group-move => { root.begin-group-move() }
-        update-group-move => { root.update-group-move(); }
-        end-group-move => { root.end-group-move(); }
+    callback seek-relative(float);
+    callback adjust-volume(float);
+    callback toggle-mute();
+    callback find-library();
+    callback analyze-selection();
+    callback shortcut(ShortcutAction);
+    // Route typed shortcuts from all hosts through the existing button actions.
+    shortcut(action) => {
+        if root.closing || root.settings-loading || root.picking || root.eq-dialog-open
+            || root.reset-confirm || root.reset-failure != "" || root.app-menu-open || root.drop-menu { return; }
+        if action == ShortcutAction.play-pause { root.play-pause(); }
+        else if action == ShortcutAction.find { root.find-library(); }
+        else if action == ShortcutAction.seek-forward { root.seek-relative(5); }
+        else if action == ShortcutAction.seek-backward { root.seek-relative(-5); }
+        else if action == ShortcutAction.next { root.next(); }
+        else if action == ShortcutAction.previous { root.previous(); }
+        else if action == ShortcutAction.volume-up { root.adjust-volume(5); }
+        else if action == ShortcutAction.volume-down { root.adjust-volume(-5); }
+        else if action == ShortcutAction.mute { root.toggle-mute(); }
+        else if action == ShortcutAction.shuffle { root.toggle-shuffle(); }
+        else if action == ShortcutAction.repeat { root.cycle-repeat(); }
+        else if action == ShortcutAction.trim { root.toggle-trim(); }
+        else if action == ShortcutAction.fade { root.cycle-fade(); }
+        else if action == ShortcutAction.mix { root.toggle-mix(); }
+        else if action == ShortcutAction.show-eq { root.toggle-equalizer(); }
+        else if action == ShortcutAction.enable-eq { root.eq-enable(!root.eq-enabled); }
+        else if action == ShortcutAction.library { root.toggle-playlist(); }
+        else if action == ShortcutAction.open { root.open-files(); }
+        else if action == ShortcutAction.analyze { root.analyze-selection(); }
     }
-
-    // Paint the drawer first: the stationary player occludes its top throughout the slide.
-    if root.eq-expanded || root.eq-reveal > 0: Rectangle {
-        x: 12px;
-        width: root.width - 24px;
-        height: max(258px, root.height - root.window-height-for-eq(false) + 6px);
-        y: root.window-height-for-eq(false) - 6px - (1 - root.eq-reveal) * (self.height - 6px);
-        PulloutDrawer { }
-        EqualizerPanel {
-            x: 8px; y: 12px; width: parent.width - 16px; height: parent.height - 24px;
-            spectrum: root.spectrum;
-            preamp-minimum: root.eq-preamp-minimum; preamp-maximum: root.eq-preamp-maximum;
-            bands: root.eq-bands; eq-enabled: root.eq-enabled; preamp: root.eq-preamp;
-            presets: root.eq-presets; store-busy: root.eq-store-busy;
-            preset-index <=> root.eq-preset-index; notice: root.eq-notice;
-            enabled: (!root.closing && !root.settings-loading) && root.eq-expanded;
-            change-band(index, value) => { root.eq-band(index, value); }
-            change-preamp(value) => { root.eq-gain(value); }
-            set-enabled(value) => { root.eq-enable(value); }
-            load-preset(index) => { root.eq-load(index); }
-            save-preset => { root.eq-save(); }
+    forward-focus: shortcuts;
+    shortcuts := ShortcutScope {
+        width: root.width; height: root.height;
+        blocked: root.closing || root.settings-loading || root.picking || root.eq-dialog-open
+            || root.reset-confirm || root.reset-failure != "" || root.app-menu-open || root.drop-menu;
+        action(action) => { root.shortcut(action); }
+        // Passive chassis, readouts and EQ gaps move the window; later controls keep pointer priority.
+        WindowDragArea {
+            x: 6px; y: 6px; width: root.width - 12px; height: root.height - 12px;
+            movable: root.passive-drag-enabled;
+            begin-group-move => { root.begin-group-move() }
+            update-group-move => { root.update-group-move(); }
+            end-group-move => { root.end-group-move(); }
         }
-    }
-    // Explicit origin prevents toolkit centering from placing the main controls over the drawer.
-    Rectangle {
-        x: 0px; y: 0px; width: root.width;
-        height: root.window-height-for-eq(false);
-        WindowSurface { }
-        VerticalLayout {
-            padding: 12px;
-            spacing: 8px;
-            WindowHeader {
-                begin-group-move => { root.begin-group-move() }
-                update-group-move => { root.update-group-move(); }
-                end-group-move => { root.end-group-move(); }
-                enabled: !root.closing;
-                maximized: root.maximized;
-                minimize => { root.minimized = true; }
-                toggle-maximize => { root.maximized = !root.maximized; }
-                request-close => { root.close(); }
-                themes-menu := ActionButton { width: 32px; compact: true; quiet: true; icon: @image-url("assets/menu.svg"); label: @tr("Application menu"); enabled: (!root.closing && !root.settings-loading); clicked => { root.app-menu-open = !root.app-menu-open; } }
+
+        // Paint the drawer first: the stationary player occludes its top throughout the slide.
+        if root.eq-expanded || root.eq-reveal > 0: Rectangle {
+            x: 12px;
+            width: root.width - 24px;
+            height: max(258px, root.height - root.window-height-for-eq(false) + 6px);
+            y: root.window-height-for-eq(false) - 6px - (1 - root.eq-reveal) * (self.height - 6px);
+            PulloutDrawer { }
+            EqualizerPanel {
+                x: 8px; y: 12px; width: parent.width - 16px; height: parent.height - 24px;
+                spectrum: root.spectrum;
+                preamp-minimum: root.eq-preamp-minimum; preamp-maximum: root.eq-preamp-maximum;
+                bands: root.eq-bands; eq-enabled: root.eq-enabled; preamp: root.eq-preamp;
+                presets: root.eq-presets; store-busy: root.eq-store-busy;
+                preset-index <=> root.eq-preset-index; notice: root.eq-notice;
+                enabled: (!root.closing && !root.settings-loading) && root.eq-expanded;
+                change-band(index, value) => { root.eq-band(index, value); }
+                change-preamp(value) => { root.eq-gain(value); }
+                set-enabled(value) => { root.eq-enable(value); }
+                load-preset(index) => { root.eq-load(index); }
+                save-preset => { root.eq-save(); }
             }
-            HorizontalLayout {
-                height: 206px; spacing: 12px;
-                Rectangle {
-                    width: 206px; height: 206px;
-                    CollectionArtwork { width: parent.width; height: parent.height; artwork: root.cover-image; has-cover: root.has-cover; loading: root.cover-loading; }
-                    artwork-hover := WindowDragArea {
-                        movable: root.passive-drag-enabled;
-                        begin-group-move => { root.begin-group-move() }
-                        update-group-move => { root.update-group-move(); }
-                        end-group-move => { root.end-group-move(); }
-                    }
-                    analysis-button := ActionButton {
-                        x: parent.width - self.width - 8px; y: parent.height - self.height - 8px;
-                        width: 32px; height: 32px; compact: true;
-                        label: @tr("Analyze track: spectrogram and BPM");
-                        icon: @image-url("assets/analysis.svg");
-                        enabled: root.analysis-enabled && !root.closing && !root.settings-loading;
-                        opacity: artwork-hover.hovered || self.hovered || self.focused ? 1 : 0;
-                        clicked => { root.open-analysis(); }
-                    }
+        }
+        // Explicit origin prevents toolkit centering from placing the main controls over the drawer.
+        Rectangle {
+            x: 0px; y: 0px; width: root.width;
+            height: root.window-height-for-eq(false);
+            WindowSurface { }
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                WindowHeader {
+                    begin-group-move => { root.begin-group-move() }
+                    update-group-move => { root.update-group-move(); }
+                    end-group-move => { root.end-group-move(); }
+                    enabled: !root.closing;
+                    maximized: root.maximized;
+                    minimize => { root.minimized = true; }
+                    toggle-maximize => { root.maximized = !root.maximized; }
+                    request-close => { root.close(); }
+                    themes-menu := ActionButton { width: 32px; compact: true; quiet: true; icon: @image-url("assets/menu.svg"); label: @tr("Application menu"); enabled: (!root.closing && !root.settings-loading); clicked => { root.app-menu-open = !root.app-menu-open; } }
                 }
-                VerticalLayout {
-                    spacing: 4px;
+                HorizontalLayout {
+                    height: 206px; spacing: 12px;
                     Rectangle {
-                        height: 46px;
-                        VerticalLayout {
-                            spacing: 2px;
-                            WindowDragArea {
-                                height: 26px;
-                                movable: root.passive-drag-enabled && !root.title-group-moving;
-                                ActionButton {
-                                    width: parent.width; height: parent.height;
-                                    visible: root.visible-title-mix < 1;
-                                    opacity: 1 - root.visible-title-mix;
-                                    list-entry: true; background: transparent; content-padding: 0px; compact: true;
-                                    show-icon: false; align-left: true; caption-size: 25px; caption-weight: 600;
-                                    caption: root.track-title; scroll-caption: true;
-                                    animate-caption: !root.reduced-motion && !root.minimized && !root.eq-dialog-open;
-                                    label: @tr("Show current track in library");
-                                    enabled: !root.closing && !root.settings-loading;
-                                    suppress-click-after-drag: true;
-                                    press-started => { root.start-title-move(); }
-                                    press-moved => { root.update-title-move(); }
-                                    press-ended => { root.end-title-move(); }
-                                    clicked => { root.reveal-current(); }
-                                }
-                                ActionButton {
-                                    width: parent.width; height: parent.height;
-                                    visible: root.visible-title-mix > 0 && root.incoming-title != "";
-                                    opacity: root.visible-title-mix;
-                                    list-entry: true; background: transparent; content-padding: 0px; compact: true;
-                                    show-icon: false; align-left: true; caption-size: 25px; caption-weight: 600;
-                                    caption: root.incoming-title; scroll-caption: true;
-                                    animate-caption: !root.reduced-motion && !root.minimized && !root.eq-dialog-open;
-                                    label: @tr("Show incoming track in library");
-                                    enabled: !root.closing && !root.settings-loading;
-                                    suppress-click-after-drag: true;
-                                    press-started => { root.start-title-move(); }
-                                    press-moved => { root.update-title-move(); }
-                                    press-ended => { root.end-title-move(); }
-                                    clicked => { root.reveal-current(); }
-                                }
-                            }
-                            HorizontalLayout {
-                                spacing: 7px;
-                                if root.show-lossless: LosslessBadge { spectrum: root.spectrum; }
-                                Text {
-                                text: root.error-message != "" ? root.error-message : root.playlist-error != "" ? root.playlist-error : root.theme-error != "" ? root.theme-error : root.import-status != "" ? root.import-status : root.technical-info != "" ? root.technical-info : root.state-label;
-                                color: root.error-message != "" || root.playlist-error != "" || root.theme-error != "" ? Theme.error : Theme.muted;
-                                font-size: 12px; overflow: elide; vertical-alignment: center; accessible-live-region: polite;
-                                }
-                            }
+                        width: 206px; height: 206px;
+                        CollectionArtwork { width: parent.width; height: parent.height; artwork: root.cover-image; has-cover: root.has-cover; loading: root.cover-loading; }
+                        artwork-hover := WindowDragArea {
+                            movable: root.passive-drag-enabled;
+                            begin-group-move => { root.begin-group-move() }
+                            update-group-move => { root.update-group-move(); }
+                            end-group-move => { root.end-group-move(); }
+                        }
+                        analysis-button := ActionButton {
+                            x: parent.width - self.width - 8px; y: parent.height - self.height - 8px;
+                            width: 32px; height: 32px; compact: true;
+                            label: @tr("Analyze track: spectrogram and BPM");
+                            icon: @image-url("assets/analysis.svg");
+                            enabled: root.analysis-enabled && !root.closing && !root.settings-loading;
+                            opacity: artwork-hover.hovered || self.hovered || self.focused ? 1 : 0;
+                            clicked => { root.open-analysis(); }
                         }
                     }
-                    HorizontalLayout {
-                        spacing: 4px; height: 28px;
-                        Text { text: root.time-label; color: Theme.text; font-size: 12px; vertical-alignment: center; min-width: 38px; }
-                        if root.mix-remaining-label != "": Text {
-                            text: root.mix-remaining-label;
-                            color: Theme.mix-region;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                        }
-                        ControlSlider {
-                            label: @tr("Playback position"); minimum: 0; maximum: max(1, root.duration); step: 1;
-                            spectrum: root.spectrum;
-                            value: root.position; enabled: root.can-seek && (!root.closing && !root.settings-loading);
-                            skipped-start: root.trim-regions ? root.trim-start / max(1, root.duration) : 0;
-                            skipped-end: root.trim-regions ? root.trim-end / max(1, root.duration) : 1;
-                            mix-start: root.mix-start; mix-end: root.mix-end;
-                            drag-started => { root.seek-started(); }
-                            drag-ended => { root.seek-ended(); }
-                            changed(value) => { root.seek(value); }
-                        }
-                        Text { text: root.duration-label; color: Theme.muted; font-size: 12px; vertical-alignment: center; min-width: 38px; horizontal-alignment: right; }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px; height: 80px;
-                        play-button := TransportButton { diameter: 76px; primary: true; label: root.playing ? @tr("Pause") : @tr("Play"); icon: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg"); enabled: root.can-play && (!root.closing && !root.settings-loading); clicked => { root.play-pause(); } }
-                        TransportButton {
-                            diameter: 48px; label: @tr("Previous track");
-                            icon: @image-url("assets/skip-back.svg");
-                            active: root.previous-navigates && (!root.closing && !root.settings-loading);
-                            signal: Theme.skipped;
-                            enabled: (root.can-previous || root.can-seek) && (!root.closing && !root.settings-loading);
-                            hold-enabled: root.can-seek && (!root.closing && !root.settings-loading);
-                            press-started => { root.scan-pressed(); }
-                            hold-started => { root.scan-started(false); }
-                            hold-ended => { root.scan-ended(); }
-                            clicked => { if root.can-previous { root.previous(); } }
-                        }
-                        TransportButton {
-                            diameter: 48px; label: @tr("Next track");
-                            icon: @image-url("assets/skip-forward.svg");
-                            enabled: (root.can-next || root.can-seek) && (!root.closing && !root.settings-loading);
-                            hold-enabled: root.can-seek && (!root.closing && !root.settings-loading);
-                            press-started => { root.scan-pressed(); }
-                            hold-started => { root.scan-started(true); }
-                            hold-ended => { root.scan-ended(); }
-                            clicked => { if root.can-next { root.next(); } }
-                        }
-                        TransportButton { diameter: 42px; label: @tr("Stop"); icon: @image-url("assets/stop.svg"); enabled: root.can-play && (!root.closing && !root.settings-loading); clicked => { root.stop(); } }
-                        LiveSpectrum { levels: root.live-levels; available: root.live-available; spectrum: root.spectrum; }
-                        ControlSlider {
-                            width: play-button.diameter; min-height: play-button.diameter;
-                            rotary: true; spectrum: root.spectrum; label: @tr("Application volume");
-                            default-value: 50; minimum: 0; maximum: 100; step: 1; value: root.volume;
-                            enabled: (!root.closing && !root.settings-loading);
-                            changed(value) => { root.change-volume(value); }
-                            glide-requested(value) => { root.glide-volume(value); }
-                        }
-                    }
-                    HorizontalLayout {
-                        height: 44px; spacing: 8px;
-                        PanelKey { legend: "SHFL"; label: root.shuffle ? @tr("Shuffle on") : @tr("Shuffle off"); active: root.shuffle; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-shuffle(); } }
-                        PanelKey { legend: "REP"; mode-caption: root.repeat-mode == RepeatState.all ? "ALL" : root.repeat-mode == RepeatState.one ? "ONE" : ""; label: root.repeat-mode == RepeatState.off ? @tr("Repeat off") : root.repeat-mode == RepeatState.all ? @tr("Repeat all") : @tr("Repeat one"); active: root.repeat-mode != RepeatState.off; enabled: (!root.closing && !root.settings-loading); clicked => { root.cycle-repeat(); } }
-                        PanelKey { legend: "TRIM"; signal: Theme.skipped; label: root.trim-enabled ? @tr("Trim on") : @tr("Trim off"); active: root.trim-enabled; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-trim(); } }
-                        PanelKey { legend: "FADE"; mode-caption: root.fade-mode == 1 ? "IN" : root.fade-mode == 2 ? "OUT" : root.fade-mode == 3 ? "IN/OUT" : ""; label: root.fade-mode == 1 ? @tr("Fade in") : root.fade-mode == 2 ? @tr("Fade out") : root.fade-mode == 3 ? @tr("Fade in and out") : @tr("Fade off"); active: root.fade-mode != 0; enabled: (!root.closing && !root.settings-loading); clicked => { root.cycle-fade(); } }
-                        PanelKey { legend: "MIX"; mode-caption: root.mix-caption; label: root.mix-enabled ? @tr("Mix on") : @tr("Mix off"); active: root.mix-enabled; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-mix(); } }
-                        Rectangle { min-width: 8px; horizontal-stretch: 1; }
-                        // Decorative grouping only; the two keys retain independent focus and actions.
+                    VerticalLayout {
+                        spacing: 4px;
                         Rectangle {
-                            width: 148px; height: 40px;
-                            Rectangle {
-                                y: -2px; width: parent.width; height: parent.height + 4px;
-                                border-width: 1px; border-color: Theme.edge; border-radius: 5px;
+                            height: 46px;
+                            VerticalLayout {
+                                spacing: 2px;
+                                WindowDragArea {
+                                    height: 26px;
+                                    movable: root.passive-drag-enabled && !root.title-group-moving;
+                                    ActionButton {
+                                        width: parent.width; height: parent.height;
+                                        visible: root.visible-title-mix < 1;
+                                        opacity: 1 - root.visible-title-mix;
+                                        list-entry: true; background: transparent; content-padding: 0px; compact: true;
+                                        show-icon: false; align-left: true; caption-size: 25px; caption-weight: 600;
+                                        caption: root.track-title; scroll-caption: true;
+                                        animate-caption: !root.reduced-motion && !root.minimized && !root.eq-dialog-open;
+                                        label: @tr("Show current track in library");
+                                        enabled: !root.closing && !root.settings-loading;
+                                        suppress-click-after-drag: true;
+                                        press-started => { root.start-title-move(); }
+                                        press-moved => { root.update-title-move(); }
+                                        press-ended => { root.end-title-move(); }
+                                        clicked => { root.reveal-current(); }
+                                    }
+                                    ActionButton {
+                                        width: parent.width; height: parent.height;
+                                        visible: root.visible-title-mix > 0 && root.incoming-title != "";
+                                        opacity: root.visible-title-mix;
+                                        list-entry: true; background: transparent; content-padding: 0px; compact: true;
+                                        show-icon: false; align-left: true; caption-size: 25px; caption-weight: 600;
+                                        caption: root.incoming-title; scroll-caption: true;
+                                        animate-caption: !root.reduced-motion && !root.minimized && !root.eq-dialog-open;
+                                        label: @tr("Show incoming track in library");
+                                        enabled: !root.closing && !root.settings-loading;
+                                        suppress-click-after-drag: true;
+                                        press-started => { root.start-title-move(); }
+                                        press-moved => { root.update-title-move(); }
+                                        press-ended => { root.end-title-move(); }
+                                        clicked => { root.reveal-current(); }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 7px;
+                                    if root.show-lossless: LosslessBadge { spectrum: root.spectrum; }
+                                    Text {
+                                    text: root.error-message != "" ? root.error-message : root.playlist-error != "" ? root.playlist-error : root.theme-error != "" ? root.theme-error : root.import-status != "" ? root.import-status : root.technical-info != "" ? root.technical-info : root.state-label;
+                                    color: root.error-message != "" || root.playlist-error != "" || root.theme-error != "" ? Theme.error : Theme.muted;
+                                    font-size: 12px; overflow: elide; vertical-alignment: center; accessible-live-region: polite;
+                                    }
+                                }
                             }
-                            HorizontalLayout {
-                                padding-left: 6px; padding-right: 6px;
-                                spacing: 12px;
-                                eq-tab := PanelKey { legend: "EQ"; label: @tr("Equalizer"); active: root.eq-expanded; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-equalizer(); } }
-                                playlist-tab := PanelKey { legend: "LIB"; label: @tr("Library"); active: root.playlist-visible; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-playlist(); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px; height: 28px;
+                            Text { text: root.time-label; color: Theme.text; font-size: 12px; vertical-alignment: center; min-width: 38px; }
+                            if root.mix-remaining-label != "": Text {
+                                text: root.mix-remaining-label;
+                                color: Theme.mix-region;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                            ControlSlider {
+                                label: @tr("Playback position"); minimum: 0; maximum: max(1, root.duration); step: 1;
+                                spectrum: root.spectrum;
+                                value: root.position; enabled: root.can-seek && (!root.closing && !root.settings-loading);
+                                skipped-start: root.trim-regions ? root.trim-start / max(1, root.duration) : 0;
+                                skipped-end: root.trim-regions ? root.trim-end / max(1, root.duration) : 1;
+                                mix-start: root.mix-start; mix-end: root.mix-end;
+                                drag-started => { root.seek-started(); }
+                                drag-ended => { root.seek-ended(); }
+                                changed(value) => { root.seek(value); }
+                            }
+                            Text { text: root.duration-label; color: Theme.muted; font-size: 12px; vertical-alignment: center; min-width: 38px; horizontal-alignment: right; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px; height: 80px;
+                            play-button := TransportButton { diameter: 76px; primary: true; label: root.playing ? @tr("Pause") : @tr("Play"); icon: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg"); enabled: root.can-play && (!root.closing && !root.settings-loading); clicked => { root.play-pause(); } }
+                            TransportButton {
+                                diameter: 48px; label: @tr("Previous track");
+                                icon: @image-url("assets/skip-back.svg");
+                                active: root.previous-navigates && (!root.closing && !root.settings-loading);
+                                signal: Theme.skipped;
+                                enabled: (root.can-previous || root.can-seek) && (!root.closing && !root.settings-loading);
+                                hold-enabled: root.can-seek && (!root.closing && !root.settings-loading);
+                                press-started => { root.scan-pressed(); }
+                                hold-started => { root.scan-started(false); }
+                                hold-ended => { root.scan-ended(); }
+                                clicked => { if root.can-previous { root.previous(); } }
+                            }
+                            TransportButton {
+                                diameter: 48px; label: @tr("Next track");
+                                icon: @image-url("assets/skip-forward.svg");
+                                enabled: (root.can-next || root.can-seek) && (!root.closing && !root.settings-loading);
+                                hold-enabled: root.can-seek && (!root.closing && !root.settings-loading);
+                                press-started => { root.scan-pressed(); }
+                                hold-started => { root.scan-started(true); }
+                                hold-ended => { root.scan-ended(); }
+                                clicked => { if root.can-next { root.next(); } }
+                            }
+                            TransportButton { diameter: 42px; label: @tr("Stop"); icon: @image-url("assets/stop.svg"); enabled: root.can-play && (!root.closing && !root.settings-loading); clicked => { root.stop(); } }
+                            LiveSpectrum { levels: root.live-levels; available: root.live-available; spectrum: root.spectrum; }
+                            ControlSlider {
+                                width: play-button.diameter; min-height: play-button.diameter;
+                                rotary: true; spectrum: root.spectrum; label: @tr("Application volume");
+                                default-value: 50; minimum: 0; maximum: 100; step: 1; value: root.volume;
+                                enabled: (!root.closing && !root.settings-loading);
+                                changed(value) => { root.change-volume(value); }
+                                glide-requested(value) => { root.glide-volume(value); }
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 44px; spacing: 8px;
+                            PanelKey { legend: "SHFL"; label: root.shuffle ? @tr("Shuffle on") : @tr("Shuffle off"); active: root.shuffle; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-shuffle(); } }
+                            PanelKey { legend: "REP"; mode-caption: root.repeat-mode == RepeatState.all ? "ALL" : root.repeat-mode == RepeatState.one ? "ONE" : ""; label: root.repeat-mode == RepeatState.off ? @tr("Repeat off") : root.repeat-mode == RepeatState.all ? @tr("Repeat all") : @tr("Repeat one"); active: root.repeat-mode != RepeatState.off; enabled: (!root.closing && !root.settings-loading); clicked => { root.cycle-repeat(); } }
+                            PanelKey { legend: "TRIM"; signal: Theme.skipped; label: root.trim-enabled ? @tr("Trim on") : @tr("Trim off"); active: root.trim-enabled; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-trim(); } }
+                            PanelKey { legend: "FADE"; mode-caption: root.fade-mode == 1 ? "IN" : root.fade-mode == 2 ? "OUT" : root.fade-mode == 3 ? "IN/OUT" : ""; label: root.fade-mode == 1 ? @tr("Fade in") : root.fade-mode == 2 ? @tr("Fade out") : root.fade-mode == 3 ? @tr("Fade in and out") : @tr("Fade off"); active: root.fade-mode != 0; enabled: (!root.closing && !root.settings-loading); clicked => { root.cycle-fade(); } }
+                            PanelKey { legend: "MIX"; mode-caption: root.mix-caption; label: root.mix-enabled ? @tr("Mix on") : @tr("Mix off"); active: root.mix-enabled; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-mix(); } }
+                            Rectangle { min-width: 8px; horizontal-stretch: 1; }
+                            // Decorative grouping only; the two keys retain independent focus and actions.
+                            Rectangle {
+                                width: 148px; height: 40px;
+                                Rectangle {
+                                    y: -2px; width: parent.width; height: parent.height + 4px;
+                                    border-width: 1px; border-color: Theme.edge; border-radius: 5px;
+                                }
+                                HorizontalLayout {
+                                    padding-left: 6px; padding-right: 6px;
+                                    spacing: 12px;
+                                    eq-tab := PanelKey { legend: "EQ"; label: @tr("Equalizer"); active: root.eq-expanded; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-equalizer(); } }
+                                    playlist-tab := PanelKey { legend: "LIB"; label: @tr("Library"); active: root.playlist-visible; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-playlist(); } }
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
 
-    ImportMenu {
-        visible: root.drop-menu && !root.drop-playlist;
-        anchor-x: root.drop-x; anchor-y: root.drop-y;
-        choose(choice) => { root.drop-choice(choice); }
-    }
-    if root.eq-dialog-open: EqPresetDialog {
-        name <=> root.eq-preset-name; message: root.eq-preset-message;
-        replace-confirm <=> root.eq-replace-confirm; busy: root.eq-store-busy || root.closing;
-        save(name, replace) => { root.eq-commit-preset(name, replace); }
-        cancel => { root.eq-cancel-preset(); }
-        transfer(export) => { root.eq-transfer(export); }
-    }
+        ImportMenu {
+            visible: root.drop-menu && !root.drop-playlist;
+            anchor-x: root.drop-x; anchor-y: root.drop-y;
+            choose(choice) => { root.drop-choice(choice); }
+        }
+        if root.eq-dialog-open: EqPresetDialog {
+            name <=> root.eq-preset-name; message: root.eq-preset-message;
+            replace-confirm <=> root.eq-replace-confirm; busy: root.eq-store-busy || root.closing;
+            save(name, replace) => { root.eq-commit-preset(name, replace); }
+            cancel => { root.eq-cancel-preset(); }
+            transfer(export) => { root.eq-transfer(export); }
+        }
 
-    AppMenu {
-        visible: root.app-menu-open && !root.closing;
-        spectrum: root.spectrum;
-        dismiss => { root.app-menu-open = false; themes-menu.focus(); }
-        choose-theme(spectrum) => { root.select-theme(spectrum); root.app-menu-open = false; themes-menu.focus(); }
-        reset => { root.app-menu-open = false; root.reset-confirm = true; }
-    }
-    ResetDialog {
-        visible: root.reset-confirm || root.reset-failure != "";
-        failure: root.reset-failure;
-        cancel => { root.reset-confirm = false; themes-menu.focus(); }
-        confirm => { root.reset-application(); }
-        close-app => { root.close(); }
-    }
+        AppMenu {
+            visible: root.app-menu-open && !root.closing;
+            spectrum: root.spectrum;
+            dismiss => { root.app-menu-open = false; themes-menu.focus(); }
+            choose-theme(spectrum) => { root.select-theme(spectrum); root.app-menu-open = false; themes-menu.focus(); }
+            reset => { root.app-menu-open = false; root.reset-confirm = true; }
+        }
+        ResetDialog {
+            visible: root.reset-confirm || root.reset-failure != "";
+            failure: root.reset-failure;
+            cancel => { root.reset-confirm = false; themes-menu.focus(); }
+            confirm => { root.reset-application(); }
+            close-app => { root.close(); }
+        }
 
+    }
 }

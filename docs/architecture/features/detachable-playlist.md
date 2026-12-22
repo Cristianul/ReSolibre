@@ -17,8 +17,9 @@ EQ collapses without bypassing DSP. Main Close shuts down owned hosts and audio/
 X11/XWayland hosts share the main player's ICCCM leader/group. Only main appears
 in Alt+Tab/taskbar/pager; auxiliary hosts request EWMH/KDE exclusion flags. The
 registry owns setup/remapping, deferring native access until window events finish.
-Focus/click raises visible peers directly below the selected host, retaining keyboard
-focus. Library/Themes share `window_group.rs`; future hosts register there.
+Owned auxiliaries declare `WM_TRANSIENT_FOR` as well as the client leader: the WM
+minimizes/restores them with main and raises them together. Hidden Library stays hidden.
+Focus/click restacking retains keyboard focus; the WM may keep auxiliaries above main. Library/Themes share `window_group.rs`; future hosts register there.
 Hidden/minimized peers stay put. Eight 16 ms checks cover WM click-to-raise ordering,
 reject stale activation, then stop. No focus stealing or always-on-top state.
 Native Wayland leaves stacking/switcher grouping to the compositor.

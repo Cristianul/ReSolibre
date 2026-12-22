@@ -1,3 +1,4 @@
+import { ShortcutScope, ShortcutAction } from "components/keyboard-shortcuts.slint";
 import { ImportMenu } from "components/import-menu.slint";
 import { Branding } from "components/branding.slint";
 import { WindowDragArea, WindowSurface } from "components/window-header.slint";
@@ -81,56 +82,66 @@ export component PlaylistWindow inherits Window {
     callback move-track(string, bool);
     callback reorder-track(string, string, bool);
 
-    // Passive margins and footer readouts move this window; rows and buttons keep their gestures.
-    WindowDragArea {
-        x: 6px; y: 6px; width: root.width - 12px; height: root.height - 12px;
-        movable: !root.closing && !root.drop-menu;
-    }
-    WindowSurface { }
-    VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
-        if root.error-message != "" || root.import-status != "": Text {
-            text: root.error-message != "" ? root.error-message : root.import-status;
-            color: root.error-message != "" ? Theme.error : Theme.muted;
-            overflow: elide; accessible-live-region: polite;
+    callback focus-search();
+    focus-search => { panel.open-search(); }
+    callback shortcut(ShortcutAction);
+    forward-focus: shortcuts;
+    shortcuts := ShortcutScope {
+        width: root.width; height: root.height;
+        action(action) => { root.shortcut(action); }
+        blocked: root.closing || root.picking || root.drop-menu;
+        editing: panel.text-editing;
+        // Passive margins and footer readouts move this window; rows and buttons keep their gestures.
+        WindowDragArea {
+            x: 6px; y: 6px; width: root.width - 12px; height: root.height - 12px;
+            movable: !root.closing && !root.drop-menu;
         }
-        Rectangle {
-            panel := PlaylistPanel {
-                locate-track(id) => { root.find-track(root.visible-tracks, id) }
-                analysis-states: root.analysis-states;
-                analysis-busy: root.analysis-busy; analysis-summary: root.analysis-summary;
-                analysis-state(states, id) => { root.analysis-state(states, id) }
-                analyze-track(id) => { root.analyze-track(id); }
-                view-track-analysis(id) => { root.view-track-analysis(id); }
-                analyze-all => { root.analyze-all(); }
-                cancel-analysis => { root.cancel-analysis(); }
-                tracks: root.visible-tracks; current: root.visible-current; other-current: root.visible-other-current;
-                total-tracks: root.tracks.length; total-duration: root.total-duration;
-                search-query <=> root.search-query; search-open <=> root.search-open;
-                limit-query(query) => { root.limit-query(query) }
-                selected-id <=> root.selected-id; playing: root.playing;
-                motion-enabled: root.motion-enabled && !root.minimized; spectrum: root.spectrum;
-                picking: root.picking; closing: root.closing;
-                scroll <=> root.playlist-scroll;
-                open-files => { root.open-files(); }
-                select-track(id) => { root.select-track(id); }
-                remove-track(id) => { root.remove-track(id); }
-                move-track(id, forward) => { root.move-track(id, forward); }
-                reorder-track(id, target, after) => { root.reorder-track(id, target, after); }
+        WindowSurface { }
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            if root.error-message != "" || root.import-status != "": Text {
+                text: root.error-message != "" ? root.error-message : root.import-status;
+                color: root.error-message != "" ? Theme.error : Theme.muted;
+                overflow: elide; accessible-live-region: polite;
+            }
+            Rectangle {
+                panel := PlaylistPanel {
+                    locate-track(id) => { root.find-track(root.visible-tracks, id) }
+                    analysis-states: root.analysis-states;
+                    analysis-busy: root.analysis-busy; analysis-summary: root.analysis-summary;
+                    analysis-state(states, id) => { root.analysis-state(states, id) }
+                    analyze-track(id) => { root.analyze-track(id); }
+                    view-track-analysis(id) => { root.view-track-analysis(id); }
+                    analyze-all => { root.analyze-all(); }
+                    cancel-analysis => { root.cancel-analysis(); }
+                    tracks: root.visible-tracks; current: root.visible-current; other-current: root.visible-other-current;
+                    total-tracks: root.tracks.length; total-duration: root.total-duration;
+                    search-query <=> root.search-query; search-open <=> root.search-open;
+                    limit-query(query) => { root.limit-query(query) }
+                    selected-id <=> root.selected-id; playing: root.playing;
+                    motion-enabled: root.motion-enabled && !root.minimized; spectrum: root.spectrum;
+                    picking: root.picking; closing: root.closing;
+                    scroll <=> root.playlist-scroll;
+                    open-files => { root.open-files(); }
+                    select-track(id) => { root.select-track(id); }
+                    remove-track(id) => { root.remove-track(id); }
+                    move-track(id, forward) => { root.move-track(id, forward); }
+                    reorder-track(id, target, after) => { root.reorder-track(id, target, after); }
+                }
             }
         }
-    }
-    // Reuse the empty top inset for native dragging, below the 6 px resize edge.
-    WindowMoveArea {
-        x: 6px; y: 6px; width: root.width - 12px; height: 14px;
-        enabled: !root.closing;
-        accessible-role: window-title-bar;
-        accessible-label: @tr("Move library");
-    }
-    ImportMenu {
-        visible: root.drop-menu;
-        anchor-x: root.drop-x; anchor-y: root.drop-y;
-        choose(choice) => { root.drop-choice(choice); }
+        // Reuse the empty top inset for native dragging, below the 6 px resize edge.
+        WindowMoveArea {
+            x: 6px; y: 6px; width: root.width - 12px; height: 14px;
+            enabled: !root.closing;
+            accessible-role: window-title-bar;
+            accessible-label: @tr("Move library");
+        }
+        ImportMenu {
+            visible: root.drop-menu;
+            anchor-x: root.drop-x; anchor-y: root.drop-y;
+            choose(choice) => { root.drop-choice(choice); }
+        }
     }
 }

@@ -47,6 +47,19 @@ profile locks/isolation, special files and failed-write preservation. Clippy,
 format/build and docs checks pass. No new dependencies, networking or music writes;
 full resource/device and power-loss testing were not repeated for this slice.
 
+## User listening feedback, 2026-11-06
+
+The user reports long sessions working well and accepts playback/MIX listening
+quality. One isolated stutter/crackle episode has an unknown player/system cause;
+there is no captured evidence assigning it to either. This feedback supplies
+personal listening acceptance, not a universal device/format or endurance benchmark.
+[Resource investigation](desktop-resource-validation.md) separates current memory
+workloads; [focused shortcuts](../architecture/features/keyboard-shortcuts.md) cover
+the approved keyboard map. Remaining device, DPI/accessibility and release gates
+stay open.
+
+[Focused controls/window verification](desktop-controls-validation.md) records current checks and limits.
+
 ## Earlier evidence and remaining gates
 
 The [initial baseline](local-desktop-baseline.md) preserves full volume captures,

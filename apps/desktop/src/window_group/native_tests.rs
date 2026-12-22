@@ -1,7 +1,7 @@
 //! Real WM stacking checks on the harness-owned desktop, using production hosts.
 
 use super::*;
-use crate::{PlayerWindow, ThemesWindow};
+use crate::PlayerWindow;
 use x11rb::protocol::xproto::AtomEnum;
 
 /// Reads one owned surface ID; never discovers targets by title or process enumeration.
@@ -61,13 +61,12 @@ fn native_activation_journey() {
     let group = SharedGroup::default();
     let playlist = crate::playlist_window::connect(&main, Default::default(), group.clone());
     let themes = crate::themes::connect(&main, group);
-    let outsider = ThemesWindow::new().unwrap();
+    let outsider = ForeignWindow::start();
     main.show().unwrap();
     playlist.borrow_mut().show(&main, &playlist).unwrap();
     main.invoke_open_themes();
     let queue = playlist.borrow().test_window();
     let chooser = themes.borrow().test_window();
-    outsider.show().unwrap();
     let adapter = Restacker::connect().unwrap();
     let mut handles = None;
     let weak = main.as_weak();
@@ -81,7 +80,7 @@ fn native_activation_journey() {
             let (owned, foreign) = *handles.get_or_insert_with(|| {
                 (
                     [id(main.window()), id(queue.window()), id(chooser.window())],
-                    id(outsider.window()),
+                    outsider.id(&adapter).expect("foreign child mapped"),
                 )
             });
             match step {
@@ -110,7 +109,8 @@ fn native_activation_journey() {
                                 > foreign_index),
                         "group did not rise: {stack:?}"
                     );
-                    assert_eq!(stack.last(), Some(&selected));
+                    // Native ownership may keep auxiliaries above their parent; keyboard focus stays selected.
+                    assert!(owned.contains(stack.last().unwrap()));
                     if step == 8 {
                         main.invoke_toggle_playlist();
                         chooser.hide().unwrap();
@@ -238,7 +238,7 @@ fn native_click_raise_journey() {
                 0 => activate(&adapter, foreign),
                 1 => activate(&adapter, player),
                 2 => {
-                    // Model a click-to-raise state: player focused/top, foreign between it and Playlist.
+                    // Ask the WM to split the group; native ownership must keep Library with its parent.
                     let event = ClientMessageEvent::new(
                         32,
                         foreign,
@@ -266,7 +266,10 @@ fn native_click_raise_journey() {
                     assert_eq!(property(&adapter, b"_NET_ACTIVE_WINDOW"), [player]);
                     let stack = property(&adapter, b"_NET_CLIENT_LIST_STACKING");
                     let foreign_index = stack.iter().position(|id| *id == foreign).unwrap();
-                    assert!(stack.iter().position(|id| *id == playlist).unwrap() < foreign_index);
+                    assert!(
+                        stack.iter().position(|id| *id == playlist).unwrap() > foreign_index,
+                        "native ownership allowed Library to remain behind another application"
+                    );
                     click_client(&group);
                 }
                 4 => {
@@ -453,4 +456,71 @@ fn native_task_switcher_journey() {
         },
     );
     main.run().unwrap();
+}
+
+/// Main minimization/restoration follows native ownership without revealing a manually hidden Library.
+#[test]
+#[ignore = "requires isolated KWin/XWayland; run through check_window_snap.py"]
+fn native_minimize_journey() {
+    crate::window_snap::select_x11().unwrap();
+    let main = PlayerWindow::new().unwrap();
+    let group = SharedGroup::default();
+    let playlist = crate::playlist_window::connect(&main, Default::default(), group);
+    main.show().unwrap();
+    playlist.borrow_mut().show(&main, &playlist).unwrap();
+    let queue = playlist.borrow().test_window();
+    let adapter = Restacker::connect().unwrap();
+    let weak = main.as_weak();
+    let timer = slint::Timer::default();
+    let mut step = 0;
+    timer.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_millis(350),
+        move || {
+            let main = weak.upgrade().unwrap();
+            match step {
+                0 => main.window().set_minimized(true),
+                1 => {
+                    let state = adapter
+                        .connection
+                        .intern_atom(false, b"WM_STATE")
+                        .unwrap()
+                        .reply()
+                        .unwrap()
+                        .atom;
+                    let reply = adapter
+                        .connection
+                        .get_property(false, id(queue.window()), state, AtomEnum::ANY, 0, 2)
+                        .unwrap()
+                        .reply()
+                        .unwrap();
+                    assert_eq!(
+                        reply.value32().unwrap().next(),
+                        Some(3),
+                        "Library stayed on screen after main minimized"
+                    );
+                    activate(&adapter, id(main.window()));
+                }
+                2 => {
+                    let minimized = queue
+                        .window()
+                        .with_winit_window(|window| window.is_minimized())
+                        .flatten();
+                    assert_ne!(minimized, Some(true), "Library did not restore with main");
+                    main.invoke_toggle_playlist();
+                    main.window().set_minimized(true);
+                }
+                3 => activate(&adapter, id(main.window())),
+                _ => {
+                    assert!(
+                        !queue.window().is_visible(),
+                        "restore revealed a manually hidden Library"
+                    );
+                    slint::quit_event_loop().unwrap();
+                }
+            }
+            step += 1;
+        },
+    );
+    slint::run_event_loop_until_quit().unwrap();
 }

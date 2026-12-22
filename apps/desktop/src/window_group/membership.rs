@@ -68,6 +68,21 @@ impl Restacker {
             .map_err(|_| ())?
             .check()
             .map_err(|_| ())?;
+        if window != leader {
+            // A client-leader hint groups task-switcher entries but does not establish
+            // ownership. The WM needs this relationship to minimize/raise peers together.
+            self.connection
+                .change_property32(
+                    PropMode::REPLACE,
+                    window,
+                    AtomEnum::WM_TRANSIENT_FOR,
+                    AtomEnum::WINDOW,
+                    &[leader],
+                )
+                .map_err(|_| ())?
+                .check()
+                .map_err(|_| ())?;
+        }
         Ok(())
     }
 

@@ -3,7 +3,7 @@
 use super::{Command, MAX_SELECTION_BYTES, Request, Shared, Snapshot, TrackLabel};
 use crate::{AudioOutput, LocalPlayer, PlaybackError};
 use resolibre_core::queue::{Advance, Queue, QueueAction};
-use resolibre_core::session::SessionState;
+use resolibre_core::session::{SessionState, Volume};
 use resolibre_core::volume_glide::VolumeGlide;
 use resolibre_core::{PlaybackEvent, SeekPosition};
 use std::collections::hash_map::RandomState;
@@ -30,6 +30,7 @@ struct Worker {
     previous_restart_requested: Option<Instant>,
     amplitude: f64,
     volume_glide: Option<VolumeGlide>,
+    muted_volume: Option<Volume>,
     volume_tick: Instant,
     audio_wait_started: Option<Instant>,
     last_tick: Instant,
@@ -60,6 +61,7 @@ pub(super) fn run(
         previous_restart_requested: None,
         amplitude: 0.25,
         volume_glide: None,
+        muted_volume: None,
         volume_tick: Instant::now(),
         audio_wait_started: Some(Instant::now()),
         last_tick: Instant::now(),
@@ -198,6 +200,25 @@ impl Worker {
 
     /// Routes typed operations; rejected queue additions preserve current playback.
     fn apply(&mut self, command: Command) -> Result<(), String> {
+        // Resolve relative input against worker-owned state, never a delayed UI snapshot.
+        if let Command::SeekRelative {
+            generation,
+            seconds,
+        } = command
+        {
+            let position = if self.snapshot.display_next {
+                self.snapshot.audible_next.map(|next| next.position)
+            } else {
+                self.snapshot.position
+            };
+            if let Some(position) = position {
+                return self.apply(Command::Seek {
+                    generation,
+                    seconds: (position + f64::from(seconds)).max(0.0),
+                });
+            }
+            return Ok(());
+        }
         self.prepare_mix_command(&command)
             .map_err(|error| error.to_string())?;
         match command {
@@ -374,11 +395,32 @@ impl Worker {
                     }
                 }
             }
+            // Relative requests resolve above; retain an error if future dispatch changes miss that step.
+            Command::SeekRelative { .. } => return Err("Relative seek was not resolved".into()),
+            Command::AdjustVolume(delta) => {
+                let percent = (self.snapshot.volume.percent() + f64::from(delta)).clamp(0.0, 100.0);
+                let volume = Volume::from_percent(percent).ok_or("Invalid volume adjustment")?;
+                self.volume_glide = None;
+                self.muted_volume = None;
+                self.snapshot.volume = volume;
+            }
+            Command::ToggleMute => {
+                self.volume_glide = None;
+                if let Some(volume) = self.muted_volume.take() {
+                    self.snapshot.volume = volume;
+                } else {
+                    self.muted_volume = Some(self.snapshot.volume);
+                    self.snapshot.volume =
+                        Volume::from_percent(0.0).ok_or("Invalid mute volume")?;
+                }
+            }
             Command::Volume(volume) => {
+                self.muted_volume = None;
                 self.volume_glide = None;
                 self.snapshot.volume = volume;
             }
             Command::GlideVolume(volume) => {
+                self.muted_volume = None;
                 self.volume_glide = Some(VolumeGlide::new(self.snapshot.volume, volume));
                 self.volume_tick = Instant::now();
             }

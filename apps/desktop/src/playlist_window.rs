@@ -103,6 +103,12 @@ impl PlaylistHost {
                 main.invoke_drop_choice(choice);
             }
         });
+        let weak = main.as_weak();
+        window.on_shortcut(move |action| {
+            if let Some(main) = weak.upgrade() {
+                main.invoke_shortcut(action);
+            }
+        });
         let events = crate::window_events::WindowEvents::new(window.window());
         let weak = window.as_weak();
         events.listen(move |_, event| {
@@ -366,6 +372,38 @@ pub fn connect(
             };
             if let Err(error) = result {
                 report(&main, error);
+            }
+        }
+    });
+    let weak = main.as_weak();
+    let owner = Rc::downgrade(&host);
+    main.on_find_library(move || {
+        if let (Some(main), Some(host)) = (weak.upgrade(), owner.upgrade()) {
+            let mut state = host.borrow_mut();
+            if let Err(error) = state.show(&main, &host) {
+                report(&main, error);
+                return;
+            }
+            if let Some(window) = &state.window {
+                window.invoke_focus_search();
+                crate::window_snap::present(window.window());
+            }
+        }
+    });
+    let weak = main.as_weak();
+    let owner = Rc::downgrade(&host);
+    main.on_analyze_selection(move || {
+        if let (Some(main), Some(host)) = (weak.upgrade(), owner.upgrade()) {
+            let selected = host
+                .borrow()
+                .window
+                .as_ref()
+                .map(|window| window.get_selected_id());
+            let selected = selected.filter(|id| !id.is_empty());
+            if let Some(id) = selected {
+                main.invoke_reanalyze_track(id);
+            } else {
+                main.invoke_reanalyze_current();
             }
         }
     });
