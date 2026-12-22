@@ -109,8 +109,8 @@ impl LocalPlayer {
         self.read_identifier(property, sample_format)
     }
 
-    /// Converts an engine identifier to a closed value and releases its allocation.
-    fn read_identifier<T>(
+    /// Converts one native property to an owned value before releasing the allocation.
+    pub(crate) fn read_identifier<T>(
         &mut self,
         property: &CStr,
         parse: fn(&[u8]) -> T,
@@ -135,12 +135,12 @@ impl LocalPlayer {
         }
 
         // SAFETY: successful MPV_FORMAT_STRING returns a NUL-terminated allocation.
-        // Only engine codec/sample-format identifiers are read, never media tags or paths.
+        // Callers sanitize untrusted text before publishing any display fields.
         let bytes = unsafe { CStr::from_ptr(value) }.to_bytes();
         let format = parse(bytes);
 
         // SAFETY: this allocation belongs to mpv and is freed exactly once. The
-        // closed enum holds no borrow; no fallible operation intervenes above.
+        // returned value holds no borrow from the native allocation.
         unsafe { ffi::mpv_free(value.cast()) };
         Ok(Some(format))
     }

@@ -72,11 +72,12 @@ may be hidden behind simply displaying a track.
 
 ## Simple cache and algorithm evolution
 
-Approved: persist results by audio hash, excluding tags/artwork; store artist/title
-separately. The local [cache](../features/analysis-cache.md) uses SHA-256 and SQLite.
-Future adapters must preserve source isolation and input revalidation.
-Approved: [Library analysis](../features/library-analysis.md) adds batch/row actions,
-forced replacement and success/failure badges. Keep small measurements and five plots in RAM; reload historical plots from disk. Playback and fresh analyses revalidate.
+[Cache](../features/analysis-cache.md) by audio SHA-256, excluding tags/art.
+Keep 50,000 small records and recent reports within 256 MiB SQLite per profile.
+Reimport may reuse unchanged source/account/file facts after checking access.
+Playback and explicit Analyze recheck content. Reset cache preserves settings.
+[Library](../features/library-analysis.md) supports batch/row actions, forced
+replacement and badges. Retain facts and five plots in RAM. Reload older plots.
 
 Persist source/profile-scoped identity, changes, job status and results. Revalidate
 cache hits and reject stale completions. Allow interrupted-job retries, bounded

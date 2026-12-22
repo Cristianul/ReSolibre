@@ -21,8 +21,8 @@ export component ImportMenu inherits Rectangle {
             background: Theme.inset;
             VerticalLayout {
                 padding: 8px; spacing: 4px;
-                Text { text: @tr("Dropped music"); color: Theme.muted; font-size: 11px; height: 18px; }
-                add := ActionButton { compact: true; quiet: true; show-icon: false; align-left: true; label: @tr("Add dropped music"); caption: @tr("Add"); clicked => { root.choose(0); } }
+                Text { text: @tr("Import music"); color: Theme.muted; font-size: 11px; height: 18px; }
+                add := ActionButton { compact: true; quiet: true; show-icon: false; align-left: true; label: @tr("Add music"); caption: @tr("Add"); clicked => { root.choose(0); } }
                 ActionButton { compact: true; quiet: true; show-icon: false; align-left: true; label: @tr("Replace library"); caption: @tr("Replace"); clicked => { root.choose(1); } }
             }
         }

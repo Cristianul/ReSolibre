@@ -4,17 +4,17 @@
 
 | Path | Purpose |
 | --- | --- |
-| [Entry](../../apps/desktop/src/main.rs) | Lifecycle |
+| [Entry](../../apps/desktop/src/main.rs) | Launch, relaunch |
 | [Windows](../development/windows-native.md) | Native |
-| [Reset](features/profile-reset.md) | Profile |
+| [Reset](features/profile-reset.md) | Cache/profile |
 | [EQ presets](features/named-eq-presets.md) | Presets |
 | [Bindings](../../apps/desktop/src/presentation.rs) | [TRIM/FADE](features/playback-edges.md) |
 | [Windows](features/detachable-playlist.md) | Grouping |
-| [Import](features/local-file-import.md) | Import |
+| [Import](features/local-file-import.md) | Scans, drops |
 | [UI](../../apps/desktop/ui/player.slint) | [Analysis](features/track-analysis.md)/[batch](features/library-analysis.md) |
-| [Media](features/system-media.md) | [Network browser](features/network-playback.md), tray |
+| [Media](features/system-media.md) | [Network](features/network-playback.md), tray |
 | [Shortcuts](features/keyboard-shortcuts.md) | Keys |
-| Controls | [Gestures](features/playlist-interactions.md)/[search](features/library-search.md) |
+| Controls | [Selection](features/playlist-interactions.md)/[search](features/library-search.md) |
 | [Style](features/player-appearance.md) | [Tags](features/track-metadata.md); [info](features/track-information.md) |
 | [Tests](../../apps/desktop/src/ui_tests.rs) | Journeys |
 

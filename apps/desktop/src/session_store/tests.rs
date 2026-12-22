@@ -166,8 +166,12 @@ fn format_roundtrip_and_rejection() {
     }
     let maximum = StoredSession {
         audio: SavedSession {
-            paths: vec![PathBuf::from(format!("/{}", "a".repeat(1023))); 1024].into(),
-            current: Some(1023),
+            paths: vec![
+                PathBuf::from("/music/album/song.flac");
+                resolibre_core::queue::MAX_QUEUE_ITEMS
+            ]
+            .into(),
+            current: Some(resolibre_core::queue::MAX_QUEUE_ITEMS - 1),
             ..SavedSession::default()
         },
         interface: InterfaceState::default(),
@@ -180,7 +184,7 @@ fn format_roundtrip_and_rejection() {
         vec![PathBuf::from("relative.mp3")],
         vec![PathBuf::from("https://host/audio")],
         vec![PathBuf::from("/bad\0name")],
-        vec![PathBuf::from("/a"); 1025],
+        vec![PathBuf::from("/a"); resolibre_core::queue::MAX_QUEUE_ITEMS + 1],
     ] {
         let invalid = StoredSession {
             audio: SavedSession {

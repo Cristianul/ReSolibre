@@ -193,7 +193,7 @@ export component PanelKey inherits Rectangle {
     in property <bool> active;
     in property <bool> enabled: true;
     callback clicked();
-    width: 62px; height: 40px;
+    width: Theme.panel-key-width; height: 40px;
     forward-focus: key;
     Text {
         y: 0px; width: parent.width; height: 12px;

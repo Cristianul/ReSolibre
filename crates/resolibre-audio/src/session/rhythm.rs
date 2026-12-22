@@ -37,9 +37,11 @@ pub(super) struct RhythmRuntime {
     target_whole: bool,
     whole_attempted: Option<u64>,
     cancelled: bool,
-    signature: Option<(u64, u64, bool, RepeatMode, bool)>,
+    signature: Option<(u64, bool, RepeatMode, bool)>,
+    queue_paths: Option<std::sync::Weak<[PathBuf]>>,
     current: Option<u64>,
     current_key: Option<SourceKey>,
+    next_index: Option<usize>,
     next: Option<(u64, PathBuf)>,
     attempted: Vec<u64>,
     cache: VecDeque<Cached>,
@@ -55,12 +57,7 @@ impl RhythmRuntime {
     }
 
     /// Returns cached rhythm only for this retained file and the actually selected stream.
-    pub(super) fn verified_report(
-        &self,
-        id: u64,
-        player: &mut LocalPlayer,
-    ) -> Option<Arc<TempoReport>> {
-        let (_, key) = current_input(player).ok()?;
+    pub(super) fn verified_report(&self, id: u64, key: SourceKey) -> Option<Arc<TempoReport>> {
         self.cache
             .iter()
             .find(|entry| entry.id == id && entry.key == key)
@@ -145,6 +142,7 @@ impl RhythmRuntime {
         queue: &Queue<PathBuf>,
         snapshot: &mut Snapshot,
         full_analysis_waiting: bool,
+        lookahead_priority: bool,
     ) {
         self.select_targets(queue, snapshot);
         if full_analysis_waiting {
@@ -183,6 +181,10 @@ impl RhythmRuntime {
             }
         }
         let Some(player) = player.as_mut() else {
+            // A remote current recording has no local excerpt, but its successor may have one.
+            if lookahead_priority && !full_analysis_waiting && !self.busy() {
+                self.start_next();
+            }
             return;
         };
         if self.current_key.is_none() {
@@ -216,6 +218,11 @@ impl RhythmRuntime {
             self.start(current, current_input(player), true);
             return;
         }
+        self.start_next();
+    }
+
+    /// Starts only a local lookahead. Remote recordings use the network analysis worker.
+    fn start_next(&mut self) {
         if let Some((id, path)) = &self.next
             && !self.attempted.contains(id)
             && !self.cache.iter().any(|entry| entry.id == *id)
@@ -229,18 +236,36 @@ impl RhythmRuntime {
         }
     }
 
+    /// Shares the same predicted occurrence with full analysis and the second player.
+    pub(super) fn mix_target(
+        &mut self,
+        queue: &Queue<PathBuf>,
+        snapshot: &mut Snapshot,
+    ) -> Option<usize> {
+        self.select_targets(queue, snapshot);
+        self.next_index
+    }
+
     /// Recomputes lookahead only when queue intent changes, using the core's real shuffle/repeat rules.
     fn select_targets(&mut self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) {
         let signature = (
             snapshot.generation,
-            snapshot.queue_revision,
             queue.shuffle(),
             queue.repeat(),
             snapshot.mix_enabled,
         );
-        if self.signature == Some(signature) {
+        // Label and duration updates change the UI revision many times during a
+        // large import. Only queue edits replace the shared list of sources.
+        let paths = Arc::downgrade(&snapshot.saved.paths);
+        if self.signature == Some(signature)
+            && self
+                .queue_paths
+                .as_ref()
+                .is_some_and(|previous| previous.ptr_eq(&paths))
+        {
             return;
         }
+        self.queue_paths = Some(paths);
         let generation_changed = self
             .signature
             .is_none_or(|previous| previous.0 != snapshot.generation);
@@ -254,7 +279,7 @@ impl RhythmRuntime {
         }
         if self
             .signature
-            .is_some_and(|previous| previous.4 != snapshot.mix_enabled)
+            .is_some_and(|previous| previous.3 != snapshot.mix_enabled)
         {
             self.attempted.clear();
             self.whole_attempted = None;
@@ -262,18 +287,18 @@ impl RhythmRuntime {
         }
         self.signature = Some(signature);
         self.current = queue.current_id();
-        let mut lookahead = queue.clone();
-        self.next = lookahead
-            .advance(Advance::Ended)
-            .map(|index| {
-                let entry = &lookahead.entries()[index];
-                (entry.id, entry.source.clone())
+        self.next_index = if snapshot.mix_enabled {
+            queue.clone().advance(Advance::Ended)
+        } else {
+            None
+        };
+        self.next = self
+            .next_index
+            .map(|index| &queue.entries()[index])
+            .filter(|entry| {
+                Some(entry.id) != self.current && !crate::network::is_remote(&entry.source)
             })
-            .filter(|(id, path)| {
-                snapshot.mix_enabled
-                    && Some(*id) != self.current
-                    && !crate::network::is_remote(path)
-            });
+            .map(|entry| (entry.id, entry.source.clone()));
         if generation_changed {
             self.attempted.clear();
         }

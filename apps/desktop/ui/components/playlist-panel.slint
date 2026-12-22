@@ -7,12 +7,12 @@ export { TrackRow, AnalysisRow }
 
 // One queue view for both window hosts; callbacks carry stable occurrence IDs.
 export component PlaylistPanel inherits Rectangle {
-    // Keep the footer's material shading without a second raised rim around the queue.
-    background: @linear-gradient(180deg, #00000000 0%, #00000000 70%, #00000030 100%);
-    border-radius: 6px;
+    // WindowSurface paints the entire footer, including the space below the buttons.
+    background: transparent;
     in property <[TrackRow]> tracks;
     in property <[AnalysisRow]> analysis-states;
-    in property <bool> analysis-busy;
+    in property <int> analysis-pending;
+    out property <bool> analysis-busy: root.analysis-pending > 0;
     in property <string> analysis-summary;
     pure callback analysis-state([AnalysisRow], string) -> int;
     callback analyze-track(string);
@@ -37,10 +37,11 @@ export component PlaylistPanel inherits Rectangle {
     in property <bool> motion-enabled: true;
     in property <bool> spectrum;
     in-out property <string> selected-id;
+    in-out property <[string]> selected-ids;
+    callback choose-row(string, bool, bool);
+    pure callback contains-id([string], string) -> bool;
     in-out property <length> scroll: 0px;
     callback open-files();
-    callback toggle-network();
-    in property <bool> network-open;
     pure callback locate-track(string) -> int;
     callback select-track(string);
     callback remove-track(string);
@@ -51,11 +52,11 @@ export component PlaylistPanel inherits Rectangle {
     // Discard pending row gestures when the host hides or loses focus.
     public function cancel() { queue.cancel(); }
 
-    VerticalLayout {
-        padding: 8px;
-        spacing: 8px;
+    out property <length> queue-height: readout.height;
+    private property <bool> narrow: root.width < 340px;
 
-        Rectangle {
+    VerticalLayout {
+        readout := Rectangle {
             ReadoutSurface { }
             if root.tracks.length == 0: Text {
                 text: root.total-tracks == 0 ? @tr("Open files to add music to your library.") : @tr("No matching tracks");
@@ -71,7 +72,10 @@ export component PlaylistPanel inherits Rectangle {
                 view-analysis(id) => { root.view-track-analysis(id); }
                 tracks: root.tracks; current: root.current; other-current: root.other-current; playing: root.playing;
                 motion-enabled: root.motion-enabled; spectrum: root.spectrum; enabled: !root.closing;
-                scroll <=> root.scroll; selected-id <=> root.selected-id;
+                scroll <=> root.scroll; selected-ids <=> root.selected-ids;
+                choose-row(id, ctrl, shift) => { root.choose-row(id, ctrl, shift); }
+                contains-id(ids, id) => { root.contains-id(ids, id) }
+                selected-id <=> root.selected-id;
                 play(id) => { root.select-track(id); }
                 remove(id) => { root.remove-track(id); }
                 reorder(id, target, after) => { root.reorder-track(id, target, after); }
@@ -79,7 +83,10 @@ export component PlaylistPanel inherits Rectangle {
         }
         HorizontalLayout {
             visible: root.search-open;
-            height: 32px; spacing: 6px;
+            // Invisible layouts still reserve their requested height.
+            height: root.search-open ? Theme.compact-control + Theme.compact-gap : 0px;
+            padding-top: root.search-open ? Theme.compact-gap : 0px;
+            spacing: Theme.compact-gap;
             search-editor := TextField {
                 text <=> root.search-query; label: @tr("Search library");
                 placeholder: @tr("Artist, title, album, year, disc…"); autofocus: root.search-open;
@@ -93,49 +100,53 @@ export component PlaylistPanel inherits Rectangle {
                 clicked => { root.search-query = ""; search-editor.focus-input(); }
             }
         }
-        HorizontalLayout {
-            height: 28px; spacing: 8px;
-            ActionButton {
-                width: 116px; compact: true;
-                caption: root.analysis-busy ? @tr("Cancel analysis") : @tr("Analyze all");
-                label: root.analysis-busy ? @tr("Cancel library analysis") : @tr("Analyze all library tracks");
-                icon: root.analysis-busy ? @image-url("../assets/x.svg") : @image-url("../assets/analysis.svg");
-                enabled: !root.closing && root.total-tracks > 0;
-                clicked => { if root.analysis-busy { root.cancel-analysis(); } else { root.analyze-all(); } }
-            }
-            Text {
-                text: root.analysis-summary; color: Theme.muted; font-size: 11px;
-                vertical-alignment: center; horizontal-alignment: right; overflow: elide;
-                accessible-live-region: polite;
-            }
-        }
         Rectangle {
-            height: 28px;
+            height: Theme.compact-control + Theme.compact-gap;
             open-button := ActionButton {
-                x: 0px; height: parent.height;
-                width: root.width < 360px ? 28px : 78px; compact: true;
-                label: @tr("Open files"); caption: root.width < 360px ? "" : @tr("Open");
+                x: 0px; y: Theme.compact-gap; height: Theme.compact-control;
+                width: root.narrow ? 30px : 66px; compact: true;
+                label: @tr("Open files");
+                caption: root.narrow ? "" : @tr("Open");
                 icon: @image-url("../assets/folder-open.svg");
                 enabled: !root.picking && !root.closing;
                 clicked => { root.open-files(); }
             }
-            network-button := ActionButton {
-                x: open-button.width + 6px; height: parent.height;
-                width: 76px; compact: true; active: root.network-open; show-icon: false;
-                label: @tr("Open network browser"); caption: @tr("Network…");
-                enabled: !root.closing && (!root.picking || root.network-open);
-                clicked => { root.toggle-network(); }
-            }
             search-button := ActionButton {
-                x: network-button.x + network-button.width + 6px; height: parent.height;
-                width: root.width < 360px ? 28px : 78px; compact: true; label: @tr("Toggle library search"); caption: root.width < 360px ? "" : @tr("Search");
+                x: open-button.width + 5px; y: open-button.y; height: open-button.height;
+                width: root.width < 410px ? 30px : 76px; compact: true;
+                label: @tr("Toggle library search"); caption: root.width < 410px ? "" : @tr("Search");
                 icon: @image-url("../assets/search.svg"); active: root.search-open;
                 enabled: !root.closing;
                 clicked => {
                     if root.search-open { root.close-search(); } else { root.open-search(); }
                 }
             }
-            Text { x: search-button.x + search-button.width + 8px; width: max(0px, parent.width - self.x); height: parent.height; horizontal-alignment: right; overflow: elide; text: (root.search-query == "" ? root.total-tracks : root.tracks.length + " / " + root.total-tracks) + @tr(" tracks") + " · " + root.total-duration; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+            analysis-button := ActionButton {
+                x: search-button.x + search-button.width + 5px; y: open-button.y; height: open-button.height;
+                width: 98px; compact: true;
+                caption: root.analysis-busy ? @tr("Cancel · {}", root.analysis-pending) : root.selected-ids.length > 1 ? @tr("Analyze ({})", root.selected-ids.length) : @tr("Analyze all");
+                show-icon: root.analysis-pending < 100;
+                label: root.analysis-busy ? @tr("Cancel library analysis") : root.selected-ids.length > 1 ? @tr("Analyze selected") : @tr("Analyze all library tracks");
+                accessible-description: root.analysis-busy ? @tr("{} pending", root.analysis-pending) : "";
+                icon: root.analysis-busy ? @image-url("../assets/x.svg") : @image-url("../assets/analysis.svg");
+                enabled: !root.closing && root.total-tracks > 0;
+                clicked => { if root.analysis-busy { root.cancel-analysis(); } else if root.selected-ids.length > 1 { root.analyze-track(root.selected-id); } else { root.analyze-all(); } }
+            }
+            VerticalLayout {
+                x: analysis-button.x + analysis-button.width + 5px; y: open-button.y;
+                width: max(0px, parent.width - self.x); height: open-button.height;
+                Text {
+                    text: (root.search-query == "" ? root.total-tracks : root.tracks.length + " / " + root.total-tracks)
+                        + (root.search-query == "" ? @tr(" tracks") : "") + " · " + root.total-duration;
+                    color: Theme.muted; font-size: 11px; vertical-alignment: center;
+                    horizontal-alignment: right; overflow: elide;
+                }
+                if root.analysis-summary != "": Text {
+                    text: root.analysis-summary; color: Theme.muted; font-size: 11px;
+                    vertical-alignment: center; horizontal-alignment: right; overflow: elide;
+                    accessible-live-region: polite;
+                }
+            }
         }
     }
 }

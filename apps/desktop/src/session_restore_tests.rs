@@ -230,3 +230,56 @@ fn startup_reports_profile_denial_instead_of_waiting_forever() {
     drop(lease);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+/// Cancelling preserves the cache. Confirming drains writes and keeps the queue across restart.
+#[test]
+fn cache_menu_preserves_imported_music_and_settings() {
+    i_slint_backend_testing::init_no_event_loop();
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path().to_owned();
+    let (window, controller) = open(directory.clone());
+    window.show().unwrap();
+    wait(&window, &controller, |c| !c.restoring());
+    window.set_spectrum(true);
+    let path = directory.join("unavailable.flac");
+    controller
+        .borrow_mut()
+        .submit(&window, Command::Add(vec![path.clone()]));
+    wait(&window, &controller, |c| {
+        c.session.snapshot().tracks.len() == 1
+    });
+    let database = directory.join("analysis/analysis.sqlite3");
+    std::fs::create_dir(directory.join("analysis")).unwrap();
+    std::fs::write(&database, b"test cache").unwrap();
+
+    crate::ui_tests::click(&window, "Application menu");
+    crate::ui_tests::click(&window, "Reset cache");
+    assert!(window.get_reset_confirm() && window.get_cache_only());
+    crate::ui_tests::click(&window, "Cancel reset");
+    assert!(!window.get_reset_confirm());
+    assert!(controller.borrow().close_started.is_none());
+    assert!(database.exists());
+
+    crate::ui_tests::click(&window, "Application menu");
+    crate::ui_tests::click(&window, "Reset cache");
+    crate::ui_tests::click(&window, "Clear cache and close ReSolibre");
+    wait(&window, &controller, |c| {
+        matches!(c.reset, reset::ResetState::Done)
+    });
+    assert!(!database.exists());
+    assert!(directory.join("session-v1.bin").exists());
+    drop(controller);
+    window.hide().unwrap();
+    drop(window);
+
+    let (window, controller) = open(directory);
+    wait(&window, &controller, |c| {
+        !c.restoring() && !c.session.snapshot().tracks.is_empty()
+    });
+    assert!(window.get_spectrum());
+    assert_eq!(
+        &*controller.borrow().session.snapshot().saved.paths,
+        &[path]
+    );
+    close(&window, &controller);
+}

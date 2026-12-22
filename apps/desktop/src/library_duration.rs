@@ -16,7 +16,7 @@ pub fn total(tracks: &[TrackLabel]) -> String {
     let mut known = 0;
     for track in tracks {
         if let Some(duration) = track.duration_seconds {
-            // At most 1,024 u32 durations; u64 also preserves totals beyond 24 hours.
+            // At most 50,000 u32 durations; u64 also preserves totals beyond 24 hours.
             seconds += u64::from(duration);
             known += 1;
         }
@@ -77,9 +77,10 @@ mod tests {
         assert_eq!(total(&labels(&[Some(61), Some(61)])), "02:02");
         assert_eq!(total(&labels(&[Some(1800), Some(1800)])), "01:00:00");
         assert_eq!(total(&labels(&[Some(90061)])), "25:01:01");
+        let count = resolibre_core::queue::MAX_QUEUE_ITEMS;
         assert_eq!(
-            total(&labels(&[Some(u32::MAX); 1024])),
-            clock(u64::from(u32::MAX) * 1024)
+            total(&labels(&vec![Some(u32::MAX); count])),
+            clock(u64::from(u32::MAX) * count as u64)
         );
     }
 }

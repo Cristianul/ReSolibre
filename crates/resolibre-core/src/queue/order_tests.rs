@@ -153,7 +153,7 @@ fn repeat_and_empty_single_queue_policies() {
 fn repeat_history_is_bounded_and_modes_preserve_selection() {
     let mut queue = shuffled(7, 99);
     queue.set_repeat(RepeatMode::All);
-    for _ in 0..5000 {
+    for _ in 0..MAX_QUEUE_ITEMS + 10 {
         queue.advance(Advance::Next).unwrap();
     }
     let mut visits = 0;

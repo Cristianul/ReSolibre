@@ -45,7 +45,7 @@ Use established cryptography; fuzz relevant parsers/boundaries.
 Scope cache/catalog IDs by source/profile and invalidate access on credential
 or source changes. Do not put private responses in shared/public caches or
 treat cached content as authorization. Bound memory/disk storage with eviction
-and clear-cache actions. Exact byte limits/history retention remain open.
+and clear-cache actions. Music cache: 256 MiB. Other budgets remain open.
 
 Forgetting a source removes credential access; define whether catalog references
 are retained without deleting original music. No infinite retention/full audio

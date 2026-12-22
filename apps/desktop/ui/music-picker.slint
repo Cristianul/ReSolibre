@@ -1,0 +1,248 @@
+import { NetworkBrowser } from "components/network-browser.slint";
+import { ListView } from "std-widgets.slint";
+import { Theme } from "components/theme.slint";
+import { Branding } from "components/branding.slint";
+import { TextField } from "components/text-field.slint";
+import { ActionButton, Icon } from "components/controls.slint";
+
+export struct MusicEntry { name: string, folder: bool, selected: bool }
+export struct MusicPlace { label: string, path: string }
+
+component PickerButton inherits ActionButton {
+    compact: true; caption-size: 12px;
+    show-icon: false; label: self.caption;
+}
+
+export component MusicPicker inherits Window {
+    title: @tr("Open music");
+    icon: Branding.logo;
+    preferred-width: 600px; preferred-height: 364px;
+    min-width: 508px; min-height: 268px;
+    private property <length> row-height: Theme.compact-control;
+    background: Theme.shell;
+    in property <[MusicPlace]> places;
+    in property <[MusicEntry]> rows;
+    in property <string> location;
+    in-out property <string> path;
+    in property <string> error;
+    in property <bool> busy;
+    in property <bool> scanning;
+    in property <int> found;
+    in property <int> elapsed;
+    callback stop-scan();
+    in property <bool> can-up;
+    in property <int> count;
+    in-out property <int> current: -1;
+    changed rows => { files.content-y = 0px; }
+    private property <bool> listed: root.location != "" && root.location == root.path;
+    callback browse(string);
+    callback up();
+    callback select(int, bool, bool);
+    callback open();
+    in-out property <string> account;
+    in-out property <string> password;
+    in-out property <string> prefix;
+    in-out property <bool> remember;
+    in-out property <bool> saved;
+    in-out property <bool> recent;
+    in property <bool> server;
+    in-out property <string> filter;
+    callback filter-rows(string);
+    callback enter();
+    callback network();
+    callback forget();
+    out property <bool> remote: root.path.starts-with("smb://") || root.path.starts-with("smb3://")
+        || root.path.starts-with("sftp://") || root.path.starts-with("ftp://") || root.path.starts-with("ftps://");
+    private property <bool> login: (root.remote || root.prefix != "") && !root.listed;
+    private property <bool> selected-folder: root.listed && root.count == 1 && root.rows[root.current].folder;
+    callback invalidate();
+    callback reconnect();
+    callback add();
+    callback preview();
+    callback release-row(float, float);
+
+    // Destination edits invalidate the previous listing, selection and account together.
+    function clear-login() {
+        root.account = ""; root.password = ""; root.saved = false; root.remember = false;
+        root.invalidate();
+    }
+
+    // Leave the insertion point after the scheme so the user can type the server directly.
+    function choose-protocol(prefix: string) {
+        root.clear-login();
+        root.prefix = prefix;
+        root.path = prefix;
+        address.focus-end();
+    }
+    callback cancel();
+
+    // Arrow keys select an entry without implicitly selecting the first song on navigation.
+    function move-row(delta: int, extend: bool) {
+        let index = clamp(root.current + delta, 0, root.rows.length - 1);
+        root.select(index, false, extend);
+        files.content-y = clamp(files.content-y, -index * root.row-height, files.height - (index + 1) * root.row-height);
+    }
+
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.cancel(); return accept; }
+            if root.busy || !root.listed { return reject; }
+            if event.text == Key.Return { root.enter(); return accept; }
+            if event.text == Key.Backspace { root.up(); return accept; }
+            if root.rows.length > 0 && (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                root.move-row(event.text == Key.DownArrow ? 1 : -1, event.modifiers.shift);
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding: Theme.compact-padding; spacing: Theme.compact-gap;
+            HorizontalLayout {
+                height: Theme.compact-control; spacing: Theme.compact-gap;
+                PickerButton {
+                    width: 30px; show-icon: true; icon: @image-url("assets/arrow-up.svg");
+                    label: @tr("Parent folder"); enabled: root.listed && root.can-up && !root.busy;
+                    clicked => { root.up(); }
+                }
+                address := TextField {
+                    label: @tr("Folder path"); placeholder: @tr("Folder or network address");
+                    text <=> root.path; enabled: !root.busy;
+                    edited(value) => { root.clear-login(); }
+                    accepted => { root.browse(root.path); }
+                    dismissed => { root.cancel(); }
+                }
+                PickerButton {
+                    width: root.login ? 74px : 42px; caption: root.login ? @tr("Connect") : @tr("Go"); enabled: !root.busy && root.path != "";
+                    clicked => { root.browse(root.path); }
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.compact-gap;
+                Rectangle {
+                    width: 144px; background: Theme.panel; border-radius: 5px;
+                    VerticalLayout {
+                        padding: 6px; spacing: 4px;
+                        Text { height: 18px; text: @tr("Locations"); color: Theme.muted; font-size: 12px; }
+                        ListView {
+                            for place in root.places: PickerButton {
+                                height: root.row-height; caption: place.label; label: place.path;
+                                align-left: true; list-entry: true; active: root.listed && root.location == place.path;
+                                enabled: !root.busy; clicked => { root.clear-login(); root.prefix = ""; root.browse(place.path); }
+                            }
+                        }
+                        if root.listed && root.remote: TextField {
+                            height: Theme.compact-control; label: @tr("Filter this folder"); placeholder: @tr("Find here…");
+                            enabled: !root.busy; text <=> root.filter;
+                            edited(value) => { root.filter-rows(value); }
+                            dismissed => { root.filter = ""; root.filter-rows(""); }
+                        }
+                        if root.listed && root.remote && !root.server: PickerButton {
+                            height: Theme.compact-control; caption: @tr("Reconnect");
+                            label: @tr("Reconnect saved tracks in this folder");
+                            enabled: !root.busy; clicked => { root.reconnect(); }
+                        }
+                        PickerButton {
+                            height: Theme.compact-control; caption: @tr("Network"); active: root.remote || root.login;
+                            enabled: !root.busy; clicked => { root.choose-protocol("smb://"); root.network(); }
+                        }
+                    }
+                }
+                pane := FocusScope {
+                    Rectangle { background: Theme.recess; border-radius: 5px; }
+                    if root.login: NetworkBrowser {
+                        path: root.remote ? root.path : root.prefix; busy: root.busy;
+                        remember <=> root.remember; saved <=> root.saved; recent: root.recent;
+                        forget => { root.forget(); }
+                        account <=> root.account; password <=> root.password;
+                        protocol(prefix) => { root.choose-protocol(prefix); }
+                        browse => { root.browse(root.path); }
+                        cancel => { root.cancel(); }
+                    }
+                    files := ListView {
+                        visible: root.listed;
+                        for row[index] in root.rows: Rectangle {
+                            height: root.row-height;
+                            background: row.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
+                            accessible-role: list-item; accessible-label: row.name;
+                            accessible-enabled: !root.busy && root.listed;
+                            accessible-description: row.selected ? @tr("Selected") : "";
+                            accessible-action-default => {
+                                if !root.busy && root.listed { root.select(index, false, false); root.enter(); }
+                            }
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 8px; spacing: 8px;
+                                Icon {
+                                    width: 15px; height: 17px; y: (parent.height - self.height) / 2;
+                                    source: row.folder ? @image-url("assets/folder-open.svg") : @image-url("assets/music-2.svg");
+                                    colorize: row.folder || row.selected ? Theme.accent : Theme.muted;
+                                }
+                                Text {
+                                    text: row.name; color: Theme.text; font-size: 13px;
+                                    overflow: elide; vertical-alignment: center;
+                                }
+                            }
+                            touch := TouchArea {
+                                enabled: !root.busy && root.listed;
+                                private property <bool> held;
+                                pointer-event(event) => {
+                                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                        self.held = true;
+                                        pane.focus();
+                                        root.select(index, event.modifiers.control, event.modifiers.shift);
+                                    }
+                                    if event.kind == PointerEventKind.up && self.held && event.button == PointerEventButton.left {
+                                        root.release-row((self.absolute-position.x + self.mouse-x) / 1px,
+                                            (self.absolute-position.y + self.mouse-y) / 1px);
+                                    }
+                                    if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { self.held = false; }
+                                }
+                                double-clicked => { if root.current == index { root.enter(); } }
+                            }
+                        }
+                    }
+                    if !root.login && !root.busy && (!root.listed || root.rows.length == 0): Text {
+                        text: root.filter != "" ? @tr("No matches in this folder") : root.server ? @tr("No visible shares · enter server/share above") : root.listed ? @tr("No music or folders here") : @tr("Use Go to view this folder");
+                        color: Theme.muted; horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: Theme.compact-control; spacing: Theme.compact-gap;
+                Text {
+                    horizontal-stretch: 1; vertical-alignment: center;
+                    font-size: 12px; overflow: elide; accessible-live-region: polite;
+                    color: root.error != "" ? Theme.error : Theme.muted;
+                    text: root.error != "" ? root.error :
+                        root.scanning ? @tr("Scanning… {} tracks · {} s", root.found, root.elapsed) :
+                        root.busy ? @tr("Reading folder…") :
+                        root.login ? @tr("Connect to browse folders") :
+                        root.server && root.count == 0 ? @tr("Choose a shared folder") :
+                        root.filter != "" && root.count == 0 ? @tr("Select a result or clear the filter") :
+                        root.remote && root.selected-folder ? @tr("Double-click to browse · Open to import") :
+                        !root.listed || root.count == 0 ? @tr("Open imports this folder and its subfolders") :
+                        root.rows[root.current].folder ? @tr("Open to enter this folder") : @tr("Selected tracks: {}", root.count);
+                }
+                if root.listed && root.count == 1 && root.remote && !root.rows[root.current].folder: PickerButton {
+                    width: 52px; caption: @tr("Play"); enabled: !root.busy; clicked => { root.preview(); }
+                }
+                if !root.busy && root.error == "" && root.listed && root.count > 0: PickerButton {
+                    width: 48px; caption: @tr("Add"); enabled: !root.busy; clicked => { root.add(); }
+                }
+                if !root.busy && root.error == "" && root.listed && root.count > 0: PickerButton {
+                    width: 98px; caption: @tr("Clear selection"); enabled: !root.busy;
+                    clicked => { root.select(-1, false, false); }
+                }
+                PickerButton { width: 70px; caption: @tr("Cancel"); clicked => { root.cancel(); } }
+                if root.scanning: PickerButton {
+                    width: 90px; caption: @tr("Stop scan"); active: true;
+                    clicked => { root.stop-scan(); }
+                }
+                if !root.scanning: PickerButton {
+                    width: 78px; caption: @tr("Open"); active: true; caption-weight: 600;
+                    enabled: !root.busy && root.path != "" && (!root.listed || root.count > 0 || (!root.server && root.filter == ""));
+                    clicked => { root.open(); }
+                }
+            }
+        }
+    }
+}

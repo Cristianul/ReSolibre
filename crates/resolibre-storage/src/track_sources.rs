@@ -4,16 +4,6 @@ use crate::{AnalysisCache, CacheError, audio_identity::AudioIdentity};
 use rusqlite::{OptionalExtension, params};
 
 impl AnalysisCache {
-    /// Adds a bounded, rebuildable index without invalidating existing full analyses.
-    pub(crate) fn prepare_track_sources(&self) -> rusqlite::Result<()> {
-        self.connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS track_sources_v1 (
-                    identity BLOB PRIMARY KEY CHECK(length(identity)=56),
-                    hash BLOB NOT NULL CHECK(length(hash)=32),
-                    accessed INTEGER NOT NULL);",
-        )
-    }
-
     /// Avoids reading audio during startup when this profile has no full reports to restore.
     pub fn has_tracks(&self) -> Result<bool, CacheError> {
         self.connection
@@ -25,15 +15,15 @@ impl AnalysisCache {
             .map_err(|_| CacheError)
     }
 
-    /// Resolves unchanged file facts for presentation only; this does not authorize cached audio use.
+    /// Resolves unchanged file facts after the caller has independently confirmed source access.
     pub fn track_source(&self, identity: &[u8]) -> Result<Option<AudioIdentity>, CacheError> {
-        if identity.len() != 56 {
+        if !matches!(identity.len(), 32 | 56) {
             return Err(CacheError);
         }
         let digest: Option<Vec<u8>> = self
             .connection
             .query_row(
-                "SELECT hash FROM track_sources_v1 WHERE identity=?1 AND length(hash)=32",
+                "SELECT hash FROM media_v2 WHERE identity=?1 AND length(hash)=32",
                 [identity],
                 |row| row.get(0),
             )
@@ -55,21 +45,18 @@ impl AnalysisCache {
         identity: &[u8],
         audio: &AudioIdentity,
     ) -> Result<(), CacheError> {
-        if identity.len() != 56 {
+        if !matches!(identity.len(), 32 | 56) {
             return Err(CacheError);
         }
         let transaction = self.connection.transaction().map_err(|_| CacheError)?;
         transaction
             .execute(
-                "INSERT OR REPLACE INTO track_sources_v1 VALUES (?1,?2,unixepoch('subsec')*1000)",
+                "INSERT INTO media_v2(identity,hash,accessed) VALUES (?1,?2,unixepoch('subsec')*1000)
+                 ON CONFLICT(identity) DO UPDATE SET hash=excluded.hash,accessed=excluded.accessed",
                 params![identity, audio.digest.as_slice()],
             )
             .map_err(|_| CacheError)?;
-        transaction.execute(
-            "DELETE FROM track_sources_v1 WHERE rowid IN
-             (SELECT rowid FROM track_sources_v1 ORDER BY accessed DESC,rowid DESC LIMIT -1 OFFSET 4096)",
-            [],
-        ).map_err(|_| CacheError)?;
+        crate::metadata::trim(&transaction)?;
         transaction.commit().map_err(|_| CacheError)
     }
 

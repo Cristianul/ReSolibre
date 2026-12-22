@@ -13,6 +13,7 @@ type Ticket = (u64, u64);
 struct Entry {
     summary: TrackAnalysisSummary,
     digest: Option<[u8; 32]>,
+    network_key: Option<[u8; 32]>,
     version: u64,
 }
 
@@ -37,6 +38,7 @@ impl Reports {
         id: u64,
         report: Arc<TrackAnalysis>,
         digest: Option<[u8; 32]>,
+        network_key: Option<[u8; 32]>,
     ) {
         self.version = self.version.wrapping_add(1);
         self.entries.insert(
@@ -44,10 +46,21 @@ impl Reports {
             Entry {
                 summary: TrackAnalysisSummary::from(report.as_ref()),
                 digest,
+                network_key,
                 version: self.version,
             },
         );
         self.keep_plot(id, report);
+    }
+
+    /// Only the same occurrence and authenticated file facts can supply remote beat evidence.
+    pub(super) fn remote_tempo(
+        &self,
+        id: u64,
+        key: [u8; 32],
+    ) -> Option<&resolibre_core::analysis::tempo::TempoReport> {
+        let entry = self.entries.get(&id)?;
+        (entry.network_key == Some(key)).then_some(&entry.summary.tempo)
     }
 
     /// Shares a recent plot and promotes its recency without cloning its matrix or beat vectors.

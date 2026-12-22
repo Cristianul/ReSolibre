@@ -1,6 +1,7 @@
 //! Native network playback. One process and one private stream per selection.
-//! Only explicit Library imports persist validated addresses. Logins stay in memory.
+//! Audio sessions persist only validated track addresses. The picker owns login preferences.
 
+mod analysis;
 mod browse;
 mod stream;
 pub(crate) use browse::valid_reference;
@@ -21,13 +22,22 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+const READER: &str = concat!(include_str!("sftp.py"), "\n", include_str!("reader.py"));
 const CHUNK: u64 = 65536;
 const DEADLINE: Duration = Duration::from_secs(6);
 
 /// An explicit one-shot selection. Intentionally neither Debug nor serializable.
-pub struct NetworkTrack(Vec<u8>);
+pub struct NetworkTrack {
+    request: Vec<u8>,
+    has_open_facts: bool,
+}
 
 impl NetworkTrack {
+    /// Indicates whether the read-only open supplies file facts without another server command.
+    pub(crate) fn has_open_facts(&self) -> bool {
+        self.has_open_facts
+    }
+
     /// Accept a literal Unicode path with a DNS name or IPv4, never embedded credentials.
     pub fn new(address: &str, user: &str, password: &str) -> Result<Self, &'static str> {
         Self::request(address, user, password, "play")
@@ -40,7 +50,7 @@ impl NetworkTrack {
         password: &str,
         mode: &str,
     ) -> Result<Self, &'static str> {
-        let invalid = "Enter a full SMB, SMB3, FTP or FTPS address";
+        let invalid = "Enter a full SMB, SMB3, SFTP, FTP or FTPS address";
         if address.len() > 4096
             || user.len() > 256
             || password.len() > 1024
@@ -55,6 +65,7 @@ impl NetworkTrack {
         let default_port = match scheme {
             "smb" | "smb3" => 445,
             "ftp" | "ftps" => 21,
+            "sftp" => 22,
             _ => return Err(invalid),
         };
         let (authority, path) = location.split_once('/').ok_or(invalid)?;
@@ -66,7 +77,7 @@ impl NetworkTrack {
             return Err(invalid);
         }
         let file = matches!(mode, "play" | "restore");
-        if path.is_empty() && (smb || file) {
+        if path.is_empty() && (file || (smb && mode != "list")) {
             return Err(invalid);
         }
         if path.contains(['\\', '?', '#', '%', ':', '*'])
@@ -97,10 +108,45 @@ impl NetworkTrack {
         {
             return Err("Enter both account and password, or leave both blank for guest access");
         }
-        let mut bytes = serde_json::to_vec(&(scheme, host, port, path, user, password, mode))
-            .map_err(|_| invalid)?;
+        if mode == "restore" {
+            return Ok(Self {
+                request: Vec::new(),
+                has_open_facts: false,
+            });
+        }
+        if scheme == "sftp" && user.is_empty() {
+            return Err("SFTP requires an account and password");
+        }
+        let listing = matches!(mode, "list" | "tree");
+        let limits = (
+            crate::session::MAX_SCAN_ENTRIES,
+            crate::session::MAX_SCAN_BYTES,
+        );
+        let request = if scheme == "sftp" {
+            // The helper has no HOME. Pass the fixed trust file only over its private channel.
+            let hosts = std::env::home_dir().map(|home| home.join(".ssh/known_hosts"));
+            #[cfg(test)]
+            let hosts = std::env::var_os("RESOLIBRE_TEST_SSH_HOSTS")
+                .map(std::path::PathBuf::from)
+                .or(hosts);
+            if listing {
+                serde_json::to_vec(&(
+                    scheme, host, port, path, user, password, hosts, limits, mode,
+                ))
+            } else {
+                serde_json::to_vec(&(scheme, host, port, path, user, password, hosts, mode))
+            }
+        } else if listing {
+            serde_json::to_vec(&(scheme, host, port, path, user, password, limits, mode))
+        } else {
+            serde_json::to_vec(&(scheme, host, port, path, user, password, mode))
+        };
+        let mut bytes = request.map_err(|_| invalid)?;
         bytes.push(b'\n');
-        Ok(Self(bytes))
+        Ok(Self {
+            request: bytes,
+            has_open_facts: smb || scheme == "sftp",
+        })
     }
 }
 
@@ -128,13 +174,16 @@ pub(crate) struct Source {
     cancelled: AtomicBool,
     size: AtomicU64,
     offset: AtomicU64,
+    probe_budget: Option<AtomicU64>,
+    has_open_facts: bool,
+    playback_key: std::sync::OnceLock<[u8; 32]>,
 }
 
 impl Source {
     /// Send a single bounded request over an inherited socket, never argv or the environment.
     pub(crate) fn start(track: NetworkTrack) -> io::Result<Box<Self>> {
         #[cfg(windows)]
-        let channel = windows::Channel::start(track.0)?;
+        let channel = windows::Channel::start(track.request)?;
         #[cfg(unix)]
         let (child, socket) = Self::unix_reader()?;
         let source = Box::new(Self {
@@ -149,9 +198,19 @@ impl Source {
             cancelled: false.into(),
             size: 0.into(),
             offset: 0.into(),
+            probe_budget: None,
+            has_open_facts: track.has_open_facts,
+            playback_key: Default::default(),
         });
         #[cfg(unix)]
-        (&source.socket).write_all(&track.0)?;
+        (&source.socket).write_all(&track.request)?;
+        Ok(source)
+    }
+
+    /// Bound a metadata-only demuxer independently of normal playback and full analysis.
+    pub(crate) fn probe(track: NetworkTrack) -> io::Result<Box<Self>> {
+        let mut source = Self::start(track)?;
+        source.probe_budget = Some(AtomicU64::new(4 * 1024 * 1024));
         Ok(source)
     }
 
@@ -171,17 +230,12 @@ impl Source {
             command.env("SSL_CERT_FILE", cert);
         }
         let child = command
-            .args(["-I", "-S", "-c", include_str!("reader.py")])
+            .args(["-I", "-S", "-c", READER])
             .stdin(OwnedFd::from(peer.try_clone()?))
             .stdout(OwnedFd::from(peer))
             .stderr(Stdio::null())
             .spawn()?;
         Ok((child, socket))
-    }
-
-    /// Enforce one absolute response deadline even if a peer drips partial data.
-    fn receive(&self, target: &mut [u8], end: Instant) -> io::Result<()> {
-        self.receive_until(target, end, &self.cancelled)
     }
 
     /// Check cancellation between bounded reads, including in an unopened folder.
@@ -224,10 +278,45 @@ impl Source {
         Ok(())
     }
 
-    /// Wait only on mpv's demux thread. A stopped open is woken by socket shutdown.
+    /// A metadata worker can already have opened the stream to check its cache key.
     fn initialize(&self) -> io::Result<()> {
+        if self.size.load(Ordering::Acquire) != 0 {
+            return Ok(());
+        }
+        // The helper already has these facts for SMB and SFTP. Avoid extra FTP
+        // commands on the playback path. Only the demux thread talks to the helper.
+        if let Some(key) = self.prepare_index(&self.cancelled, self.has_open_facts)? {
+            let _ = self.playback_key.set(key);
+        }
+        Ok(())
+    }
+
+    /// Shares the retained stream's source and account stamp without moving its cursor.
+    pub(crate) fn playback_key(&self) -> Option<[u8; 32]> {
+        self.playback_key.get().copied()
+    }
+
+    /// Request a source-scoped freshness hint before handing the stream to a decoder.
+    /// The zero-length request at offset zero is distinct from the final EOF check.
+    pub(crate) fn prepare_index(
+        &self,
+        cancel: &AtomicBool,
+        need_key: bool,
+    ) -> io::Result<Option<[u8; 32]>> {
+        self.initialize_with(cancel)?;
+        if !need_key {
+            return Ok(None);
+        }
+        self.send_request(&[0; 12])?;
+        let mut key = [0; 32];
+        self.receive_until(&mut key, Instant::now() + DEADLINE, cancel)?;
+        Ok((key != [0; 32]).then_some(key))
+    }
+
+    /// The caller owns cancellation for either playback or a background analysis job.
+    fn initialize_with(&self, cancel: &AtomicBool) -> io::Result<()> {
         let mut bytes = [0; 8];
-        self.receive(&mut bytes, Instant::now() + DEADLINE)?;
+        self.receive_until(&mut bytes, Instant::now() + DEADLINE, cancel)?;
         let size = u64::from_be_bytes(bytes);
         if !(1..=1 << 40).contains(&size) {
             return Err(io::ErrorKind::InvalidData.into());
@@ -238,38 +327,63 @@ impl Source {
 
     /// A serialized absolute request has exactly one reply. Only known EOF returns zero.
     fn read_at_cursor(&self, output: &mut [u8]) -> io::Result<i64> {
+        self.read_chunk(output, &self.cancelled, Instant::now() + DEADLINE)
+    }
+
+    /// Bound both the response and the total transfer, even on a short or delayed reply.
+    fn read_chunk(&self, output: &mut [u8], cancel: &AtomicBool, end: Instant) -> io::Result<i64> {
+        if cancel.load(Ordering::Acquire) || Instant::now() >= end {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let offset = self.offset.load(Ordering::Acquire);
         let available = self
             .size
             .load(Ordering::Acquire)
             .checked_sub(offset)
             .ok_or(io::ErrorKind::InvalidInput)?;
-        let requested = available.min(output.len() as u64).min(CHUNK) as u32;
+        let mut requested = available.min(output.len() as u64).min(CHUNK) as u32;
+        if let Some(budget) = &self.probe_budget
+            && requested > 0
+        {
+            requested = requested.min(budget.load(Ordering::Relaxed) as u32);
+            if requested == 0 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
         if requested == 0 {
             return Ok(0);
         }
-        #[cfg(unix)]
-        let mut socket = &self.socket;
-        #[cfg(windows)]
-        let mut socket = self.channel.writer.as_ref();
         let mut request = [0; 12];
         request[..8].copy_from_slice(&offset.to_be_bytes());
         request[8..].copy_from_slice(&requested.to_be_bytes());
-        let end = Instant::now() + DEADLINE;
-        socket.write_all(&request)?;
+        self.send_request(&request)?;
         let mut header = [0; 4];
-        self.receive(&mut header, end)?;
+        self.receive_until(&mut header, end, cancel)?;
         let count = u32::from_be_bytes(header);
         if count == 0 || count > requested {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        self.receive(&mut output[..count as usize], end)?;
+        self.receive_until(&mut output[..count as usize], end, cancel)?;
         if self.cancelled.load(Ordering::Acquire) {
             return Err(io::ErrorKind::Interrupted.into());
         }
+        if let Some(budget) = &self.probe_budget {
+            budget.fetch_sub(u64::from(count), Ordering::Relaxed);
+        }
+        #[cfg(test)]
+        tests::MEDIA_BYTES.fetch_add(u64::from(count), Ordering::Relaxed);
         self.offset
             .store(offset + u64::from(count), Ordering::Release);
         Ok(i64::from(count))
+    }
+
+    /// One serialized reader owns the request stream and consumes the matching response.
+    fn send_request(&self, request: &[u8; 12]) -> io::Result<()> {
+        #[cfg(unix)]
+        let mut socket = &self.socket;
+        #[cfg(windows)]
+        let mut socket = self.channel.writer.as_ref();
+        socket.write_all(request)
     }
 
     /// Wake any pending operation without taking the demux thread's lock.

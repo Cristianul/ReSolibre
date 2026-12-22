@@ -164,7 +164,7 @@ fn drops_share_menu_and_preserve_playback_until_replace() {
     let playlist = host.borrow().test_window();
     assert!(playlist.get_drop_menu());
     assert!(main.get_playing());
-    ui_tests::click(&playlist, "Add dropped music");
+    ui_tests::click(&playlist, "Add music");
     pump(&main, &controller, &host, || {
         main.get_tracks().row_count() == 2
     });
@@ -267,10 +267,15 @@ fn recursive_limits_and_non_utf8_paths_are_handled() {
     std::fs::write(&path, b"unchanged").unwrap();
     let result = scan::expand(vec![fixture.0.clone()], &AtomicBool::new(false)).unwrap();
     assert_eq!(result.paths, vec![path.clone()]);
-    for index in 0..MAX_QUEUE_ITEMS {
-        std::fs::write(fixture.0.join(format!("{index:04}.wav")), b"test").unwrap();
-    }
-    assert!(scan::expand(vec![fixture.0.clone()], &AtomicBool::new(false)).is_err());
+    // Repeated roots are separate occurrences. Exercise expansion without creating 50,000 files.
+    std::fs::write(fixture.0.join("extra.wav"), b"test").unwrap();
+    let mut roots = vec![path.clone(); MAX_QUEUE_ITEMS - 1];
+    roots.push(fixture.0.clone());
+    let overflow = scan::expand(roots, &AtomicBool::new(false));
+    assert!(matches!(
+        overflow,
+        Err(resolibre_audio::session::TRACK_LIMIT)
+    ));
     let nested = Fixture::new();
     let mut directory = nested.0.clone();
     for _ in 0..33 {
@@ -308,4 +313,88 @@ fn media_candidates_exclude_images_and_playlists() {
         let selection = scan::expand(vec![path.clone()], &AtomicBool::new(false)).unwrap();
         assert_eq!(selection.paths, vec![path]);
     }
+}
+
+/// Open a nested local folder from the same editable path, keeping playback and the current queue.
+#[test]
+fn open_imports_the_visible_folder_and_rejects_stale_paths() {
+    use crate::ShortcutAction;
+    use i_slint_backend_testing::ElementHandle;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = Fixture::new();
+    let album = fixture.0.join("Știință");
+    std::fs::create_dir(&album).unwrap();
+    let track = ui_tests::write_ui_fixture(&album);
+    std::fs::write(fixture.0.join("notes.txt"), b"ignored").unwrap();
+    std::os::unix::fs::symlink(&fixture.0, fixture.0.join("loop")).unwrap();
+
+    let main = PlayerWindow::new().unwrap();
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    let controller = Rc::new(RefCell::new(presentation::Controller::new(session)));
+    presentation::connect(&main, &controller);
+    let host = playlist_window::connect(
+        &main,
+        controller.borrow().import_inbox(),
+        Default::default(),
+    );
+    main.show().unwrap();
+    main.invoke_shortcut(ShortcutAction::Open);
+    let picker = controller.borrow().test_picker();
+    assert!(picker.window().is_visible());
+    assert!(!main.get_playlist_visible());
+    let path = ElementHandle::find_by_accessible_label(&picker, "Folder path")
+        .next()
+        .unwrap();
+    path.set_accessible_value(fixture.0.to_str().unwrap());
+    ui_tests::click(&picker, "Go");
+    pump(&main, &controller, &host, || !picker.get_busy());
+    assert_eq!(picker.get_rows().row_count(), 1);
+    assert_eq!(picker.get_rows().row_data(0).unwrap().name, "Știință");
+    picker.invoke_select(0, false, false);
+    ui_tests::click(&picker, "Open");
+    pump(&main, &controller, &host, || !picker.get_busy());
+    assert_eq!(picker.get_location(), album.to_str().unwrap());
+    ui_tests::click(&picker, "Open");
+    pump(&main, &controller, &host, || {
+        main.get_tracks().row_count() == 1
+    });
+    assert!(!picker.window().is_visible());
+    assert!(!main.get_playing());
+    assert_eq!(controller.borrow().snapshot().library_analysis.len(), 1);
+    main.invoke_play_pause();
+    pump(&main, &controller, &host, || main.get_playing());
+
+    host.borrow_mut().show(&main, &host).unwrap();
+    let library = host.borrow().test_window();
+    ui_tests::click(&library, "Open files");
+    let picker = controller.borrow().test_picker();
+    let path = ElementHandle::find_by_accessible_label(&picker, "Folder path")
+        .next()
+        .unwrap();
+    path.set_accessible_value("smb://nas/../");
+    ui_tests::click(&picker, "Open");
+    assert!(!picker.get_error().is_empty());
+    assert!(!picker.get_busy());
+    assert_eq!(main.get_tracks().row_count(), 1);
+    path.set_accessible_value(fixture.0.to_str().unwrap());
+    ui_tests::click(&picker, "Open");
+    pump(&main, &controller, &host, || {
+        main.get_tracks().row_count() == 2
+    });
+    assert_eq!(
+        controller.borrow().snapshot().saved.paths,
+        [track.clone(), track].into()
+    );
+    assert!(main.get_playing() && !main.get_drop_menu());
+
+    ui_tests::click(&library, "Open files");
+    let picker = controller.borrow().test_picker();
+    picker.set_path(fixture.0.to_str().unwrap().into());
+    ui_tests::click(&picker, "Open");
+    ui_tests::click(&picker, "Cancel");
+    pump(&main, &controller, &host, || !main.get_picking());
+    assert_eq!(main.get_tracks().row_count(), 2);
+    assert!(!picker.window().is_visible());
+    host.borrow_mut().close();
 }

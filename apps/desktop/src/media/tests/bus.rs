@@ -246,6 +246,7 @@ fn native_media_journey() {
     use crate::{analysis_window, playlist_window, presentation, themes};
     use std::{cell::RefCell, rc::Rc};
     assert_eq!(std::env::var("RESOUL_SNAP_CHILD").as_deref(), Ok("1"));
+    let instance = crate::instance::claim().unwrap().unwrap();
     if std::env::var_os("RESOUL_PREVIEW_WAYLAND").is_none() {
         crate::window_snap::select_x11().unwrap();
     }
@@ -312,6 +313,7 @@ fn native_media_journey() {
             assert!(Instant::now() < deadline, "native media stage {step}");
             let main = weak.upgrade().unwrap();
             controller.borrow_mut().refresh(&main);
+            instance.restore_if_requested(&main);
             bridge.refresh(&main, &controller);
             let state = controller.borrow().snapshot();
             let close = || {
@@ -356,9 +358,17 @@ fn native_media_journey() {
                 }
                 3 if main.window().is_visible() && main.get_playlist_visible() => close(),
                 4 if main.get_in_tray() => {
+                    assert!(crate::instance::claim().unwrap().is_none());
+                }
+                5 if main.window().is_visible() && main.get_playlist_visible() => {
+                    assert!(!main.get_in_tray() && names.is_empty());
+                    assert_eq!(state.state, SessionState::Paused);
+                    close();
+                }
+                6 if main.get_in_tray() => {
                     host.release_name("org.kde.StatusNotifierWatcher").unwrap();
                 }
-                5 if !main.get_tray_ready() && main.window().is_visible() => {
+                7 if !main.get_tray_ready() && main.window().is_visible() => {
                     assert!(main.get_playlist_visible());
                     assert_eq!(state.state, SessionState::Paused);
                     library.borrow_mut().close();

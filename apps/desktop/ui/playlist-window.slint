@@ -1,4 +1,3 @@
-import { NetworkBrowser, NetworkRow, NetworkAction } from "components/network-browser.slint";
 import { ShortcutScope, ShortcutAction } from "components/keyboard-shortcuts.slint";
 import { ImportMenu } from "components/import-menu.slint";
 import { Branding } from "components/branding.slint";
@@ -12,18 +11,19 @@ export component PlaylistWindow inherits Window {
     icon: Branding.logo;
     no-frame: true;
     resize-border-width: 6px;
-    out property <length> initial-width: 420px;
-    out property <length> initial-height: 516px;
+    out property <length> initial-width: 368px;
+    out property <length> initial-height: Theme.expanded-height;
     preferred-width: root.initial-width;
     preferred-height: root.initial-height;
     min-width: 320px;
-    min-height: root.network-open ? 450px : 244px;
+    min-height: 220px;
     background: transparent;
     default-font-family: "Sans Serif";
     default-font-size: 14px;
     in property <[TrackRow]> tracks;
     in property <[AnalysisRow]> analysis-states;
-    in property <bool> analysis-busy;
+    in property <int> analysis-pending;
+    out property <bool> analysis-busy: root.analysis-pending > 0;
     in property <string> analysis-summary;
     pure callback analysis-state([AnalysisRow], string) -> int;
     callback analyze-track(string);
@@ -56,6 +56,11 @@ export component PlaylistWindow inherits Window {
     in property <bool> motion-enabled: true;
     in property <bool> spectrum;
     in-out property <string> selected-id;
+    in-out property <[string]> selected-ids;
+    callback choose-row(string, bool, bool);
+    callback prune-selection();
+    changed visible-tracks => { root.prune-selection(); }
+    pure callback contains-id([string], string) -> bool;
     // The shared view owns selection, scrolling and gesture cancellation.
     public function reveal-current() {
         if root.search-query != "" {
@@ -76,23 +81,9 @@ export component PlaylistWindow inherits Window {
     in property <float> drop-y: 48;
     in property <string> import-status;
     callback drop-choice(int);
-    in property <[NetworkRow]> network-rows;
-    in property <string> network-location;
-    in property <string> network-message;
-    in property <bool> network-busy;
-    in property <bool> network-up;
-    callback network-connect(string, string, string, bool);
-    callback network-action(NetworkAction, int);
-    in-out property <bool> network-open;
-    private property <bool> drop-highlight;
     callback open-files();
-    // Clear the login form and abandon an in-flight listing when the host hides.
-    public function close-browser() {
-        root.drop-highlight = false;
-        root.network-open = false;
-        root.network-action(NetworkAction.close, -1);
-    }
-
+    out property <length> queue-top: holder.y;
+    out property <length> queue-height: panel.queue-height;
     callback select-track(string);
     callback remove-track(string);
     callback move-track(string, bool);
@@ -105,7 +96,7 @@ export component PlaylistWindow inherits Window {
     shortcuts := ShortcutScope {
         width: root.width; height: root.height;
         action(action) => { root.shortcut(action); }
-        blocked: root.closing || root.picking || root.drop-menu || root.network-open;
+        blocked: root.closing || root.picking || root.drop-menu;
         editing: panel.text-editing;
         // Passive margins and footer readouts move this window; rows and buttons keep their gestures.
         WindowDragArea {
@@ -114,30 +105,18 @@ export component PlaylistWindow inherits Window {
         }
         WindowSurface { }
         VerticalLayout {
-            padding: 12px;
-            spacing: 8px;
+            padding: 10px; padding-top: 16px; padding-bottom: 16px;
+            spacing: Theme.compact-gap;
             if root.error-message != "" || root.import-status != "": Text {
                 text: root.error-message != "" ? root.error-message : root.import-status;
                 color: root.error-message != "" ? Theme.error : Theme.muted;
                 overflow: elide; accessible-live-region: polite;
             }
-            if root.network-open: NetworkBrowser {
-                height: root.network-location == "" ? 170px : 224px;
-                rows: root.network-rows; location: root.network-location;
-                message: root.network-message; busy: root.network-busy || root.picking;
-                can-up: root.network-up; drop-height: max(0px, panel.height - 80px);
-                highlight(active) => { root.drop-highlight = active; }
-                connect-source(address, user, password, play) => { root.network-connect(address, user, password, play); }
-                act(action, index) => {
-                    if action == NetworkAction.close { root.close-browser(); }
-                    else { root.network-action(action, index); }
-                }
-            }
-            Rectangle {
+            holder := Rectangle {
                 panel := PlaylistPanel {
                     locate-track(id) => { root.find-track(root.visible-tracks, id) }
                     analysis-states: root.analysis-states;
-                    analysis-busy: root.analysis-busy; analysis-summary: root.analysis-summary;
+                    analysis-pending: root.analysis-pending; analysis-summary: root.analysis-summary;
                     analysis-state(states, id) => { root.analysis-state(states, id) }
                     analyze-track(id) => { root.analyze-track(id); }
                     view-track-analysis(id) => { root.view-track-analysis(id); }
@@ -147,31 +126,24 @@ export component PlaylistWindow inherits Window {
                     total-tracks: root.tracks.length; total-duration: root.total-duration;
                     search-query <=> root.search-query; search-open <=> root.search-open;
                     limit-query(query) => { root.limit-query(query) }
-                    selected-id <=> root.selected-id; playing: root.playing;
+                    selected-ids <=> root.selected-ids;
+                choose-row(id, ctrl, shift) => { root.choose-row(id, ctrl, shift); }
+                contains-id(ids, id) => { root.contains-id(ids, id) }
+                selected-id <=> root.selected-id; playing: root.playing;
                     motion-enabled: root.motion-enabled && !root.minimized; spectrum: root.spectrum;
                     picking: root.picking; closing: root.closing;
                     scroll <=> root.playlist-scroll;
-                    open-files => { root.open-files(); }
-                    network-open: root.network-open;
-                    toggle-network => {
-                        if root.network-open { root.close-browser(); }
-                        else { panel.cancel(); root.network-open = true; }
-                    }
+                    open-files => { panel.cancel(); root.open-files(); }
                     select-track(id) => { root.select-track(id); }
                     remove-track(id) => { root.remove-track(id); }
                     move-track(id, forward) => { root.move-track(id, forward); }
                     reorder-track(id, target, after) => { root.reorder-track(id, target, after); }
                 }
-                if root.network-open && root.drop-highlight: Rectangle {
-                    y: 8px; x: 8px; width: parent.width - 16px; height: max(0px, panel.height - 88px);
-                    background: Theme.inset; border-color: Theme.accent; border-width: 1px; border-radius: 4px;
-                    Text { text: @tr("Drop into Library"); color: Theme.accent; horizontal-alignment: center; vertical-alignment: center; }
-                }
             }
         }
         // Reuse the empty top inset for native dragging, below the 6 px resize edge.
         WindowMoveArea {
-            x: 6px; y: 6px; width: root.width - 12px; height: 14px;
+            x: 6px; y: 6px; width: root.width - 12px; height: 10px;
             enabled: !root.closing;
             accessible-role: window-title-bar;
             accessible-label: @tr("Move library");

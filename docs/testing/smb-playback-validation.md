@@ -23,12 +23,20 @@ export LIBRARY_PATH="$PWD/.local/native/usr/lib64:${LIBRARY_PATH}"
 .local/network/env/bin/python tools/check_network_playback.py
 ```
 
-Append `--desktop` on an isolated X11 display. Only the test reader trusts the
-temporary FTPS CA. On Linux with unprivileged user/network namespaces, Samba
-and iproute2, also run as an ordinary user
+Append `--desktop` on an isolated X11 display. Only tests trust the FTPS CA.
+With user/network namespaces, Samba and iproute2, run unprivileged
 `.local/network/env/bin/python tools/check_encrypted_share.py /path/to/libuid_wrapper.so`.
-Use the trusted Samba uid_wrapper test package. The private server uses only
-loopback and a disposable account database, with SMB3 encryption required.
+Use Samba uid_wrapper with disposable loopback accounts and encrypted SMB3.
+Append `--large` for cancellation, retry and 50,000/50,001 empty FLAC paths.
+
+## SFTP
+
+Linux uses libssh2.so.1. Install Paramiko 4 in the test environment and run
+`.local/network/env/bin/python tools/check_sftp.py`. A generated host and
+test-only trust file cover wrong port/key, login, browsing, playback, reconnect,
+analysis and unchanged inputs. The player never enrolls keys. On Windows add
+x64 libssh2.dll and libssh2-LICENSE.txt to the network runtime. Tested build
+configuration uses libssh2 1.11.1 with WinCNG and ECDSA enabled.
 
 ## Windows
 
@@ -50,32 +58,36 @@ measurements. The helper uses the same OS account.
 
 ## Observations
 
-- 33 Linux loopback cases plus three encrypted Samba cases passed. Signed
-  and guest SMB2, encrypted SMB3, anonymous FTP and explicit FTPS covered
-  libmpv playback. Timed PCM capture checked 440/880 Hz channel markers.
-  WAV/FLAC journeys tested pause, seek to 103 s, rapid/stale seeks and recovery.
-- Recursive import, nested names, empty and missing folders, paused Next,
-  removal, offline restore, explicit reconnect and Replace passed. So did
-  rejection of broken media, bad login, SMB1, unsupported encryption and
-  invalid CA. Stalled listings cancelled within two seconds. Blocked reads
-  and opens exercised Stop, shutdown and timeouts. Source hashes, names,
-  modes and modification times matched. The SMB2 fixture rejects writes.
-- Isolated KDE/XWayland exercised keyboard entry, direct preview, seek,
-  dragging an album into Library, cancelling another import, Up and playback.
-  Compiled gesture tests cover file and folder drops and outside release.
-- Six Wine cases passed for SMB and FTP, including the library journey,
-  seek and missing files. The staged runtime includes Unicode support for IDNA.
-  The Windows GUI opened Player and Library with no display override and
-  hid both on close in a private Wine prefix. Windows media session support
-  was unavailable in Wine. The local cross-build staged libmpv and the network
-  runtime only. Supply FFmpeg and ffprobe for the separate analysis workflows.
-- The serial workspace run passed 336 tests with 53 ignored. An earlier
-  local MIX readiness timeout remains intermittent. An offline Rust audit
-  previously reported RUSTSEC-2026-0459 and RUSTSEC-2026-0433. No new Rust
-  packages were added.
+- 38 Linux loopback and seven Samba cases passed, including shares, guest/signed SMB2, SMB3,
+  FTP and FTPS. PCM markers verified 440/880 Hz. WAV/FLAC tests covered pause,
+  seek to 103 s, stale seeks, stalled reads, cancellation and recovery.
+- Recursive import, paused Next, removal, offline restore, reconnect and
+  Replace passed. Missing/empty folders, malformed media, bad login, SMB1,
+  unavailable encryption and invalid CA were rejected. Names, hashes, modes
+  and mtimes matched. The SMB2 fixture rejects writes.
+- A corrupt file precedes a tagged 12 s, 120 BPM FLAC. Tests check automatic
+  tags, tempo, reimport with zero media bytes sent to Rust and forced rereads.
+  Isolated KDE/XWayland covers Open, keyboard entry, editing Path, nested
+  navigation, drag, append, cancellation, preview, playback and timer/BPM.
+- Eight Wine tests passed on SMB and FTP, including indexing, seek and missing files.
+  The Windows GUI opened both windows and hid them on close. Windows media
+  sessions were unavailable in Wine. The cross-build stages libmpv and
+  network dependencies. Supply FFmpeg and ffprobe for covers and full probing.
+- Linux UI stopped and retried a Samba scan, then autosaved 50,000 links
+  to one FLAC in 500 folders. Analysis started. Completion was not tested.
+- Earlier serial run passed 339 tests, skipping 53. MIX timeout did not recur.
+  Prior audit flagged RUSTSEC-2026-0459 and RUSTSEC-2026-0433. No new crates.
+
+## Remembered login
+
+Run `cargo test -p resolibre-desktop private_secret_service -- --ignored`
+with gnome-keyring-daemon, dbus-run-session, timeout and secret-tool. Private
+tests cover a missing vault, save, reconnect, Forget and profile reset.
+Isolated UI checks covered SFTP restart and Tab, SMB by IP through share
+selection and filtering to recursive import, and Credential Manager under Wine.
 
 ## Remaining evidence
 
 No physical NAS, Windows hardware session, physical listening, exhaustive
 fault matrix or statistical latency/resource acceptance. FTPS and SMB3
-encryption were exercised on Linux. No password persistence or disk audio cache.
+encryption were exercised on Linux. No permanent audio copies.

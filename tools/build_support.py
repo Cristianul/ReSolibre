@@ -132,6 +132,9 @@ NETWORK_FILES = (
 )
 
 
+SFTP_FILES = ("libssh2.dll", "libssh2-LICENSE.txt")
+
+
 def windows_runtime(root, environment):
     """Require an explicitly supplied local x64 runtime; never download or search music directories."""
     directory = Path(environment.get("RESOLIBRE_NATIVE_DIR", root / ".local/native/windows"))
@@ -142,6 +145,8 @@ def windows_runtime(root, environment):
     if network.exists():
         # Keep the optional embedded runtime out of PATH and the player's DLL directory.
         files.extend(network / name for name in NETWORK_FILES)
+        if (network / "libssh2.dll").exists():
+            files.extend(network / name for name in SFTP_FILES)
     root_dir = directory.resolve()
     for path in files:
         if not path.is_file():
@@ -168,7 +173,7 @@ def stage_windows_runtime(files, executable):
     """Place required runtime files beside the built executable, so launch does not depend on PATH."""
     for source in files:
         destination = executable.parent / source.name
-        if source.name in NETWORK_FILES:
+        if source.name in NETWORK_FILES + SFTP_FILES:
             destination = executable.parent / "network" / source.name
             destination.parent.mkdir(exist_ok=True)
         if source.resolve() != destination.resolve():

@@ -107,3 +107,24 @@ pub fn output_pipe() -> io::Result<(PipeReader, std::process::Stdio)> {
         windows::output_pipe()
     }
 }
+
+/// Rejects a restrictive process file quota before writes can raise a fatal SIGXFSZ on Unix.
+pub(crate) fn check_file_limit(bytes: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit only fills the correctly sized owned structure; no process state is changed.
+        if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if bytes > limit.rlim_cur {
+            return Err(std::io::Error::other("Scratch file exceeds process limit"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = bytes;
+    Ok(())
+}

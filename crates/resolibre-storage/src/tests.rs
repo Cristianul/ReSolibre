@@ -280,7 +280,7 @@ fn activity_cache_migrates_by_reanalysis_and_validates_bounds() {
         .connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, SCHEMA);
     assert!(cache.rhythm(&key, true).unwrap().is_none());
     cache.save_rhythm(&key, true, &rhythm()).unwrap();
     cache
@@ -329,7 +329,10 @@ fn tempo_upgrade_invalidates_old_reports_and_retains_new_results() {
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6, "new profiles start with the current schema");
+        assert_eq!(
+            version, SCHEMA,
+            "new profiles start with the current schema"
+        );
 
         let key = identity();
         let facts = [9; 56];
@@ -368,7 +371,7 @@ fn tempo_upgrade_invalidates_old_reports_and_retains_new_results() {
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, SCHEMA);
         assert_eq!(
             cache.rhythm(&key, false).unwrap(),
             Some(rhythm_report.clone())
@@ -460,7 +463,6 @@ fn tempo_upgrade_preserves_unrelated_profile_data() {
             search_text: "retained title artist".into(),
             duration_seconds: Some(240),
         };
-        cache.prepare_metadata().unwrap();
         cache.save_metadata(&facts, &record).unwrap();
         cache.save_rhythm(&key, true, &rhythm()).unwrap();
         other_cache.save_rhythm(&key, true, &rhythm()).unwrap();
@@ -810,23 +812,21 @@ fn metadata_restart_bounds_and_corruption() {
         duration_seconds: Some(103),
     };
     let mut cache = fixture.cache();
-    cache.prepare_metadata().unwrap();
     cache.save_metadata(&key, &record).unwrap();
     drop(cache);
     let cache = fixture.cache();
     assert_eq!(cache.metadata(&key).unwrap(), Some(record));
     assert!(cache.metadata(&[2; 56]).unwrap().is_none());
     let isolated = other.cache();
-    isolated.prepare_metadata().unwrap();
     assert!(isolated.metadata(&key).unwrap().is_none());
     cache
         .connection
-        .execute("UPDATE metadata_v1 SET duration=-1", [])
+        .execute("UPDATE media_v2 SET duration=-1", [])
         .unwrap();
     assert!(cache.metadata(&key).is_err());
     cache
         .connection
-        .execute("UPDATE metadata_v1 SET duration=5,title=char(8238)", [])
+        .execute("UPDATE media_v2 SET duration=5,title=char(8238)", [])
         .unwrap();
     assert!(cache.metadata(&key).unwrap().is_none());
     let mut cache = fixture.cache();
@@ -840,9 +840,9 @@ fn metadata_restart_bounds_and_corruption() {
     cache
         .connection
         .execute_batch(
-            "DELETE FROM metadata_v1;
-        WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<4096)
-        INSERT INTO metadata_v1 SELECT CAST(printf('%056d',n) AS BLOB),'old','old',1,0 FROM rows;",
+            "DELETE FROM media_v2;
+        WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<50000)
+        INSERT INTO media_v2 SELECT CAST(printf('%056d',n) AS BLOB),NULL,'old','old',1,0 FROM rows;",
         )
         .unwrap();
     let newest = metadata::Metadata {
@@ -853,8 +853,116 @@ fn metadata_restart_bounds_and_corruption() {
     cache.save_metadata(&key, &newest).unwrap();
     let count: i64 = cache
         .connection
-        .query_row("SELECT count(*) FROM metadata_v1", [], |row| row.get(0))
+        .query_row("SELECT count(*) FROM media_v2", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(count, 4096);
+    assert_eq!(count, 50_000);
     assert_eq!(cache.metadata(&key).unwrap(), Some(newest));
+}
+
+/// A real schema-six profile keeps its labels and full analyses through the combined-index upgrade.
+#[test]
+fn legacy_metadata_and_content_hints_migrate_together() {
+    let fixture = Fixture::new();
+    let mut before = fixture.cache();
+    let audio = identity();
+    before.save_track(&audio, &track()).unwrap();
+    before.connection.execute_batch(
+        "DROP TABLE media_v2;
+         CREATE TABLE metadata_v1(identity BLOB PRIMARY KEY,title TEXT,search TEXT,duration INTEGER,accessed INTEGER);
+         CREATE TABLE track_sources_v1(identity BLOB PRIMARY KEY,hash BLOB,accessed INTEGER);
+         INSERT INTO metadata_v1 VALUES (zeroblob(56),'Song','album',123,1);
+         PRAGMA user_version=6;"
+    ).unwrap();
+    before
+        .connection
+        .execute(
+            "INSERT INTO track_sources_v1 VALUES (zeroblob(56),?1,2)",
+            [audio.digest.as_slice()],
+        )
+        .unwrap();
+    drop(before);
+
+    let cache = fixture.cache();
+    assert_eq!(
+        cache.metadata(&[0; 56]).unwrap().unwrap().duration_seconds,
+        Some(123)
+    );
+    let hint = cache.track_source(&[0; 56]).unwrap().unwrap();
+    assert!(cache.has_track(&hint).unwrap());
+    assert!(cache.metadata(&[0; 32]).unwrap().is_none());
+    assert!(!cache.connection.table_exists(None, "metadata_v1").unwrap());
+    assert!(
+        !cache
+            .connection
+            .table_exists(None, "track_sources_v1")
+            .unwrap()
+    );
+}
+
+/// Digest and tag writes can finish in either order. The small record survives report eviction.
+#[test]
+fn network_records_survive_report_eviction_and_reject_invalid_data() {
+    let fixture = Fixture::new();
+    let mut cache = fixture.cache();
+    let key = [2; 32];
+    let audio = identity();
+    let labels = metadata::Metadata {
+        title: Some("Song".into()),
+        search_text: "album".into(),
+        duration_seconds: Some(23),
+    };
+    cache.save_metadata(&key, &labels).unwrap();
+    cache.save_track_source(&key, &audio).unwrap();
+    cache.save_metadata(&key, &labels).unwrap();
+    cache.save_track(&audio, &track()).unwrap();
+    assert_eq!(
+        cache.track_source(&key).unwrap().unwrap().digest,
+        audio.digest
+    );
+    assert!(cache.metadata(&[3; 32]).unwrap().is_none());
+    assert!(cache.metadata(&[2; 56]).unwrap().is_none());
+    assert!(cache.metadata(&[2; 31]).is_err());
+    cache.remove(&audio, 2).unwrap();
+    assert_eq!(cache.metadata(&key).unwrap(), Some(labels));
+    assert!(cache.track_snapshot(&audio.digest).unwrap().is_none());
+    cache
+        .connection
+        .execute("UPDATE media_v2 SET search=char(8238)", [])
+        .unwrap();
+    assert!(cache.metadata(&key).unwrap().is_none());
+}
+
+/// Estimate index cost with short synthetic tags and independent source and audio hashes.
+#[test]
+#[ignore = "opt-in SQLite size measurement for 50,000 generated rows"]
+fn measure_full_media_index() {
+    let fixture = Fixture::new();
+    let cache = fixture.cache();
+    cache
+        .connection
+        .execute_batch(
+            "WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<50000)
+         INSERT INTO media_v2 SELECT randomblob(32),randomblob(32),
+         printf('Artist %03d – Song %05d',i%999,i),
+         printf('artist %03d\nsong %05d\nalbum %04d\n2026',i%999,i,i/10),240,1700000000000+i
+         FROM rows;",
+        )
+        .unwrap();
+    let (rows, text): (u32, u32) = cache
+        .connection
+        .query_row(
+            "SELECT count(*),sum(length(cast(title||search AS BLOB))) FROM media_v2",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(rows, 50_000);
+    let bytes = fixture
+        .0
+        .join("cache/analysis.sqlite3")
+        .metadata()
+        .unwrap()
+        .len();
+    println!("{rows} records, {text} text bytes, {bytes} database bytes");
+    assert!(bytes < files::MAX_DATABASE_BYTES);
 }

@@ -2,7 +2,10 @@
 
 use super::Worker;
 use crate::original_audio::SourceKey;
-use crate::session::{AudibleNext, Command, EdgeStatus, MixStatus, edges::EdgeRuntime};
+use crate::session::{
+    AudibleNext, Command, EdgeStatus, LibraryAnalysisStatus, MixStatus, PreparedRhythm,
+    edges::EdgeRuntime,
+};
 use crate::{LocalPlayer, PlaybackError};
 use resolibre_core::playback_edges::{FadeMode, PlaybackRegion};
 use resolibre_core::queue::{Advance, Queue};
@@ -32,6 +35,11 @@ impl MixRuntime {
     /// Identifies the retained incoming occurrence for artwork preloading.
     pub(super) fn incoming_id(&self) -> Option<u64> {
         self.incoming.as_ref().map(|incoming| incoming.id)
+    }
+
+    /// Keep incoming BPM tied to the verified plan even if a background job finishes later.
+    pub(super) fn incoming_rhythm(&self) -> Option<PreparedRhythm> {
+        self.incoming.as_ref()?.rhythm.clone()
     }
 
     /// Exposes only confirmed bounds from the retained transition, never a UI estimate.
@@ -138,7 +146,8 @@ struct Incoming {
     seekable: bool,
     stream_info: Option<resolibre_core::track_info::StreamInfo>,
     cancelling: Option<(Instant, TransitionFrame)>,
-    source_keys: Option<(SourceKey, SourceKey)>,
+    source_keys: Option<(MixSource, MixSource)>,
+    rhythm: Option<PreparedRhythm>,
 }
 
 impl Worker {
@@ -185,9 +194,11 @@ impl Worker {
             | Command::CancelInspection { .. }
             | Command::AnalyzeTrack { .. }
             | Command::AnalyzeAll
+            | Command::AnalyzeTracks(_)
             | Command::CancelAllAnalysis
             | Command::CancelAnalysis { .. }
             | Command::Add(_)
+            | Command::ImportFolder(_)
             | Command::SetMix(true) => {}
             Command::Next if self.snapshot.audible_next.is_some() => {}
             Command::Previous if self.snapshot.display_next => {}
@@ -276,19 +287,12 @@ impl Worker {
             self.snapshot.mix_status = MixStatus::Preparing;
             return Ok(());
         }
-        let mut lookahead = self.queue.clone();
-        let Some(index) = lookahead.advance(Advance::Ended) else {
+        let Some(index) = self.rhythm.mix_target(&self.queue, &mut self.snapshot) else {
             self.cancel_mix()?;
             self.snapshot.mix_status = MixStatus::Unavailable;
             return Ok(());
         };
-        let next = &lookahead.entries()[index];
-        if crate::network::is_remote(&next.source) {
-            self.cancel_mix()?;
-            self.snapshot.mix_status = MixStatus::Unavailable;
-            return Ok(());
-        }
-        let target = (self.snapshot.generation, next.id);
+        let target = (self.snapshot.generation, self.queue.entries()[index].id);
         if self
             .mixing
             .incoming
@@ -318,13 +322,25 @@ impl Worker {
             }
             self.mixing.attempted = Some(target);
             let silence = Volume::from_percent(0.0).ok_or(PlaybackError::InvalidEvent)?;
-            let player = LocalPlayer::open_with_equalizer(
-                &next.source,
-                self.output,
-                true,
-                silence,
-                self.snapshot.equalizer,
-            )?;
+            let next = &self.queue.entries()[index];
+            let player = if crate::network::is_remote(&next.source) {
+                let folder = self
+                    .connections
+                    .get(&next.id)
+                    .ok_or(PlaybackError::Network)?;
+                let track = folder
+                    .resolve(&next.source)
+                    .map_err(|_| PlaybackError::Network)?;
+                LocalPlayer::open_network(track, self.output, silence, self.snapshot.equalizer)?
+            } else {
+                LocalPlayer::open_with_equalizer(
+                    &next.source,
+                    self.output,
+                    true,
+                    silence,
+                    self.snapshot.equalizer,
+                )?
+            };
             self.mixing.incoming = Some(Incoming {
                 player,
                 edges: EdgeRuntime::default(),
@@ -348,6 +364,7 @@ impl Worker {
                 stream_info: None,
                 cancelling: None,
                 source_keys: None,
+                rhythm: None,
             });
         }
         self.prepare_incoming()?;
@@ -421,13 +438,15 @@ impl Worker {
         if !incoming.loaded || !incoming.player.prepare_equalizer(self.snapshot.equalizer)? {
             return Ok(());
         }
-        let mut prepared = self.snapshot.clone();
-        prepared.edges.fade = FadeMode::Off;
-        if !incoming
-            .edges
-            .prepare(&mut incoming.player, &mut prepared)?
-        {
-            return Ok(());
+        if matches!(incoming.player.input, crate::Input::Local(_)) {
+            let mut prepared = self.snapshot.clone();
+            prepared.edges.fade = FadeMode::Off;
+            if !incoming
+                .edges
+                .prepare(&mut incoming.player, &mut prepared)?
+            {
+                return Ok(());
+            }
         }
         if incoming.player.equalizer_rate() == 0 || incoming.player.is_seeking()? {
             return Ok(());
@@ -435,11 +454,23 @@ impl Worker {
         if incoming.plan.is_none() {
             let current = self.player.as_mut().ok_or(PlaybackError::InvalidEvent)?;
             let current_id = self.queue.current_id().ok_or(PlaybackError::InvalidEvent)?;
-            let current_report = self.rhythm.verified_report(current_id, current);
-            let next_report = self
-                .rhythm
-                .verified_report(incoming.id, &mut incoming.player);
             if self.rhythm.busy() {
+                return Ok(());
+            }
+            let current_key = source_key(current)?;
+            let next_key = source_key(&mut incoming.player)?;
+            let report = |id, source| match source {
+                MixSource::Local(key) => self.rhythm.verified_report(id, key),
+                MixSource::Network(key, _) => {
+                    key.and_then(|key| self.analysis.remote_tempo(id, key))
+                }
+            };
+            let current_report = report(current_id, current_key);
+            let next_report = report(incoming.id, next_key);
+            if incoming.can_wait_for_analysis(&self.snapshot)
+                && ((current_report.is_none() && current_key.measuring(current_id, &self.snapshot))
+                    || (next_report.is_none() && next_key.measuring(incoming.id, &self.snapshot)))
+            {
                 return Ok(());
             }
             let outgoing = self.edges.region.or(self
@@ -462,8 +493,11 @@ impl Worker {
                     current_report.as_deref(),
                     next_report.as_deref(),
                 );
-                incoming.source_keys =
-                    Some((source_key(current)?, source_key(&mut incoming.player)?));
+                incoming.source_keys = Some((current_key, next_key));
+                incoming.rhythm = next_report.map(|report| PreparedRhythm {
+                    queue_id: incoming.id,
+                    report,
+                });
             }
         }
         let Some(plan) = incoming.plan else {
@@ -718,6 +752,8 @@ impl Worker {
         self.snapshot.eq_sample_rate = incoming.player.equalizer_rate();
         self.queue = lookahead;
         self.analysis.reset(&mut self.snapshot);
+        self.snapshot.network = matches!(incoming.player.input, crate::Input::Network(_));
+        self.snapshot.edge_status = EdgeStatus::Off;
         self.player = Some(incoming.player);
         self.edges = incoming.edges;
         self.loaded = true;
@@ -756,11 +792,50 @@ impl Worker {
     }
 }
 
-/// Rechecks the retained file and selected stream before muted preparation becomes audible playback.
-fn source_key(player: &mut LocalPlayer) -> Result<SourceKey, PlaybackError> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MixSource {
+    Local(SourceKey),
+    Network(Option<[u8; 32]>, u32),
+}
+
+impl Incoming {
+    /// Allow a short recording to finish analysis while leaving time for a plain fade.
+    fn can_wait_for_analysis(&self, snapshot: &crate::session::Snapshot) -> bool {
+        let Some((duration, position)) = snapshot.duration.zip(snapshot.position) else {
+            return false;
+        };
+        self.opened.elapsed() < Duration::from_secs(3) && duration - position > 6.0
+    }
+}
+
+impl MixSource {
+    /// An unstamped source cannot gain verified tempo by waiting for an analysis job.
+    fn measuring(self, id: u64, snapshot: &crate::session::Snapshot) -> bool {
+        matches!(self, Self::Network(Some(_), _))
+            && matches!(
+                snapshot.library_analysis.get(&id),
+                Some(LibraryAnalysisStatus::Queued | LibraryAnalysisStatus::Running)
+            )
+    }
+}
+
+/// Recheck the retained input and selected stream before unmuting. The two players
+/// own independent remote handles for the whole plan, even without a file stamp.
+fn source_key(player: &mut LocalPlayer) -> Result<MixSource, PlaybackError> {
+    if let crate::Input::Network(source) = &player.input {
+        player.check_network()?;
+        let key = source.playback_key();
+        let stream = player.audio_stream_index()?;
+        // Imported reports describe the default stream. A different live selection
+        // may crossfade, but its beats cannot be inferred from that report.
+        let verified = key.filter(|_| player.default_analysis_stream().ok() == Some(stream));
+        return Ok(MixSource::Network(verified, stream));
+    }
     let file = player.analysis_input()?;
     let stream = player.audio_stream_index()?;
-    SourceKey::read(&file, stream).map_err(|_| PlaybackError::InvalidEvent)
+    SourceKey::read(&file, stream)
+        .map(MixSource::Local)
+        .map_err(|_| PlaybackError::InvalidEvent)
 }
 
 #[cfg(test)]

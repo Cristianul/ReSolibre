@@ -1,5 +1,8 @@
 //! Unit tests and the private server harness entry point. Never run against user servers.
 use super::*;
+
+// Each loopback journey runs alone in a disposable process.
+pub(super) static MEDIA_BYTES: AtomicU64 = AtomicU64::new(0);
 use crate::{
     AudioOutput,
     session::{Command as Action, Session, Snapshot},
@@ -40,6 +43,16 @@ fn rejects_ambiguous_destinations_before_io() {
     assert!(NetworkTrack::new("ftp://host/s.wav", "account", "secret").is_err());
     assert!(NetworkTrack::new("ftps://host/s.wav", "account", "token\n").is_err());
     assert!(NetworkTrack::new("smb3://host/music/s.wav", "", "").is_err());
+    assert!(NetworkTrack::new("sftp://host/s.wav", "", "").is_err());
+    assert!(NetworkTrack::new("sftp://host/s.wav", "demo", "secret").is_ok());
+    assert!(Directory::new("sftp://demo@host/", "demo", "secret").is_err());
+    assert!(Directory::new("sftp://host/../private", "demo", "secret").is_err());
+    let root = Directory::new("sftp://host:2222/", "demo", "secret").unwrap();
+    assert!(root.parent().is_none());
+    assert_eq!(
+        root.child("Mixtape").unwrap().parent().unwrap().address(),
+        root.address()
+    );
     assert!(
         NetworkTrack::new(
             "smb://host/share/Muzică nouă.flac",
@@ -65,6 +78,9 @@ fn bounded_reads_and_eof() {
         cancelled: false.into(),
         size: 5.into(),
         offset: 0.into(),
+        probe_budget: None,
+        has_open_facts: false,
+        playback_key: Default::default(),
     };
     let mut buffer = [0; 5];
     peer.write_all(b"\0\0\0\x02ab\0\0\0\x03cde").unwrap();
@@ -92,9 +108,12 @@ fn wait(session: &Session, stage: &str, accept: impl Fn(&Snapshot) -> bool) -> S
         }
         assert!(
             start.elapsed() < Duration::from_secs(10)
-                && (stage == "stop" || view.state != SessionState::Failed),
-            "stage {stage} state {:?} position {:?} error {:?}",
+                && (stage == "stop"
+                    || view.reconnect.is_some()
+                    || view.state != SessionState::Failed),
+            "stage {stage} state {:?} mix {:?} position {:?} error {:?}",
             view.state,
+            view.mix_status,
             view.position,
             view.error
         );
@@ -112,6 +131,11 @@ fn journey(session: &Session) {
     });
     assert_eq!(view.saved.paths.len(), 1);
     assert!(view.current.is_none());
+    let revision = session.submit(Action::SetMix(true)).unwrap();
+    let preview = wait(session, "reject preview transition", |s| {
+        s.revision >= revision
+    });
+    assert!(preview.error.is_some() && !preview.mix_enabled && preview.network);
     let generation = view.generation;
     session.submit(Action::SetPlaying(false)).unwrap();
     wait(session, "pause", |s| s.state == SessionState::Paused);
@@ -178,8 +202,48 @@ fn loopback() {
     let (case, scheme, port, path, user, password): (String, String, u16, String, String, String) =
         serde_json::from_reader(io::stdin().take(8192)).expect("private harness required");
     assert!(port > 1024);
+    if case == "cancel_index" {
+        cancel_stalled_index(&scheme, port);
+        return;
+    }
     if case == "cancel_list" {
         cancel_stalled_folder(&scheme, port);
+        return;
+    }
+    if case == "shares" {
+        let address = format!("{scheme}://127.0.0.1:{port}");
+        let server = Directory::new(&address, &user, &password).unwrap();
+        let cancel = AtomicBool::new(false);
+        let shares = server.list(&cancel).expect("list disk shares");
+        assert!(
+            shares
+                .entries
+                .iter()
+                .all(|(name, folder)| *folder && !name.ends_with('$'))
+        );
+        let (name, _) = shares
+            .entries
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("music"))
+            .unwrap();
+        let music = server.child(name).unwrap();
+        assert!(
+            music
+                .list(&cancel)
+                .unwrap()
+                .entries
+                .contains(&("Album".into(), true))
+        );
+        assert_eq!(
+            music
+                .child("Album")
+                .unwrap()
+                .expand(&cancel)
+                .unwrap()
+                .paths
+                .len(),
+            2
+        );
         return;
     }
     if case == "library" {
@@ -187,6 +251,28 @@ fn loopback() {
         return;
     }
     let address = format!("{scheme}://127.0.0.1:{port}/{path}");
+    if matches!(case.as_str(), "large" | "overflow") {
+        large_import(
+            Directory::new(&address, &user, &password).unwrap(),
+            case == "overflow",
+        );
+        return;
+    }
+    if case == "mixed" {
+        mixed_sources(Directory::new(&address, &user, &password).unwrap());
+        return;
+    }
+    if case == "mix" {
+        mix(
+            Directory::new(&address, &user, &password).unwrap(),
+            scheme.starts_with("smb") || scheme == "sftp",
+        );
+        return;
+    }
+    if case == "index" {
+        index_import(Directory::new(&address, &user, &password).unwrap());
+        return;
+    }
     let track = NetworkTrack::new(&address, &user, &password).expect("fixture selection");
     #[cfg(unix)]
     if case == "capture" {
@@ -301,17 +387,54 @@ fn library(scheme: &str, port: u16, user: &str, password: &str) {
     let restored = Session::start(AudioOutput::Silent).unwrap();
     restored.submit(Action::Restore(view.saved)).unwrap();
     let saved = wait(&restored, "restore", |s| s.tracks.len() == 2);
+    assert_eq!(saved.analysis_pending, 0);
+    assert!(saved.library_analysis.is_empty());
+    assert!(
+        saved
+            .tracks
+            .iter()
+            .all(|track| track.duration_seconds.is_none())
+    );
     restored
         .submit(Action::Queue(QueueAction::Select(saved.tracks[0].id)))
         .unwrap();
-    wait(&restored, "offline", |s| {
-        s.state == SessionState::Failed && !s.network
+    let offline = wait(&restored, "offline", |s| {
+        s.reconnect.is_some() && s.state == SessionState::Stopped && !s.network
     });
+    assert!(offline.error.is_none());
     let stop = restored.submit(Action::Stop).unwrap();
     wait(&restored, "stop", |s| {
         s.revision >= stop && s.state == SessionState::Stopped
     });
+    let revision = restored
+        .submit(Action::ResumeNetwork {
+            request: offline.reconnect.unwrap(),
+            folder: album.clone(),
+        })
+        .unwrap();
+    wait(&restored, "stale reconnect", |s| {
+        s.revision >= revision && s.state == SessionState::Stopped && !s.network
+    });
+    restored.submit(Action::TogglePause).unwrap();
+    let retry = wait(&restored, "play offline", |s| s.reconnect.is_some());
+    restored.submit(Action::AdjustVolume(-1)).unwrap();
+    restored
+        .submit(Action::ResumeNetwork {
+            request: retry.reconnect.unwrap(),
+            folder: album.clone(),
+        })
+        .unwrap();
+    wait(&restored, "resume without duplicates", |s| {
+        s.network && s.state == SessionState::Playing && s.tracks.len() == 2
+    });
+    restored.submit(Action::Stop).unwrap();
+    wait(&restored, "stop", |s| s.state == SessionState::Stopped);
     restored.submit(Action::Reconnect(album)).unwrap();
+    wait(&restored, "reconnected durations", |s| {
+        s.tracks
+            .iter()
+            .all(|track| track.duration_seconds.is_some_and(|value| value > 103))
+    });
     restored.submit(Action::TogglePause).unwrap();
     wait(&restored, "reconnected", |s| {
         s.network && s.state == SessionState::Playing
@@ -346,4 +469,359 @@ fn cancel_stalled_folder(scheme: &str, port: u16) {
     cancel.store(true, Ordering::Release);
     assert!(worker.join().unwrap().is_err());
     assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+/// Index a tagged pulse train after a broken file, without playback or an explicit Analyze click.
+fn index_import(folder: Directory) {
+    use crate::session::{AnalysisStatus, LibraryAnalysisStatus};
+    use resolibre_core::queue::QueueAction;
+
+    let mut probe =
+        crate::metadata::Job::start_network(folder.play("Pulse.flac").unwrap(), None).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(result) = probe.poll() {
+            let details = result.expect("bounded header probe");
+            assert_eq!(details.duration_seconds, Some(12));
+            assert_eq!(details.title.as_deref(), Some("Loopback – Heartbeat"));
+            assert!(details.search_text.contains("test album"));
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let batch = folder.expand(&AtomicBool::new(false)).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let session =
+        Session::start_with_analysis_cache(AudioOutput::Silent, Some(cache.path().join("cache")))
+            .unwrap();
+    session
+        .submit(Action::ImportNetwork {
+            batch,
+            replace: false,
+        })
+        .unwrap();
+    let initial = wait(&session, "automatic analysis", |s| {
+        s.tracks.len() == 2 && !s.library_analysis.is_empty()
+    });
+    let bad = initial.tracks[0].id;
+    let good = initial.tracks[1].id;
+    let done = wait(&session, "index", |s| {
+        s.library_analysis.get(&good) == Some(&LibraryAnalysisStatus::Complete)
+    });
+    assert_eq!(
+        done.library_analysis.get(&bad),
+        Some(&LibraryAnalysisStatus::Failed)
+    );
+    assert_eq!(done.tracks[1].duration_seconds, Some(12));
+    assert!(!done.network && done.state != SessionState::Playing);
+    assert_eq!(done.tracks[1].title, "Loopback – Heartbeat");
+    assert!(done.tracks[1].search_text.contains("test album"));
+    session
+        .submit(Action::InspectTrack {
+            id: good,
+            force: false,
+        })
+        .unwrap();
+    let inspected = wait(&session, "inspect", |s| s.inspection.is_some());
+    let AnalysisStatus::Complete(report) = &inspected.inspection.unwrap().status else {
+        panic!("missing completed report");
+    };
+    assert!(report.tempo.bpm.is_some_and(|bpm| (bpm - 120.).abs() < 1.));
+    session
+        .submit(Action::Queue(QueueAction::Select(good)))
+        .unwrap();
+    wait(&session, "active analysis", |s| {
+        s.network
+            && s.state == SessionState::Playing
+            && matches!(&s.analysis, AnalysisStatus::Complete(report) if report.tempo.bpm.is_some())
+            && s.duration
+                .is_some_and(|duration| (duration - 12.).abs() < 0.1)
+    });
+    session.submit(Action::AnalyzeAll).unwrap();
+    wait(&session, "update while playing", |s| {
+        s.network && s.analysis_pending > 0
+    });
+    session.submit(Action::CancelAllAnalysis).unwrap();
+    wait(&session, "cancel while playing", |s| {
+        s.analysis_pending == 0 && s.state == SessionState::Playing
+    });
+    drop(session);
+    reimport_cached(&folder, cache.path().join("cache"));
+}
+
+/// The same profile reopens the source but transfers no media payload to the player.
+/// Explicit Analyze must still download and remeasure the track.
+fn reimport_cached(folder: &Directory, cache: std::path::PathBuf) {
+    use crate::session::{AnalysisStatus, LibraryAnalysisStatus};
+    let session = Session::start_with_analysis_cache(AudioOutput::Silent, Some(cache)).unwrap();
+    MEDIA_BYTES.store(0, Ordering::Relaxed);
+    session
+        .submit(Action::ImportNetwork {
+            batch: folder.file("Pulse.flac").unwrap(),
+            replace: false,
+        })
+        .unwrap();
+    let done = wait(&session, "cached reimport", |snapshot| {
+        snapshot.tracks.len() == 1
+            && snapshot.tracks[0].duration_seconds == Some(12)
+            && snapshot.tracks[0].title == "Loopback – Heartbeat"
+            && snapshot.library_analysis.get(&snapshot.tracks[0].id)
+                == Some(&LibraryAnalysisStatus::Complete)
+    });
+    let count = MEDIA_BYTES.load(Ordering::Relaxed);
+    eprintln!("stage cached media bytes {count}");
+    assert_eq!(count, 0);
+    let id = done.tracks[0].id;
+    session
+        .submit(Action::InspectTrack { id, force: false })
+        .unwrap();
+    wait(&session, "cached tempo", |snapshot| {
+        matches!(snapshot.inspection.as_ref().map(|view| &view.status),
+            Some(AnalysisStatus::Complete(report)) if report.tempo.bpm.is_some_and(|bpm| (bpm-120.).abs() < 1.))
+    });
+    assert_eq!(MEDIA_BYTES.load(Ordering::Relaxed), 0);
+    session
+        .submit(Action::InspectTrack { id, force: true })
+        .unwrap();
+    wait(&session, "manual recheck", |snapshot| {
+        MEDIA_BYTES.load(Ordering::Relaxed) > 0
+            && snapshot.library_analysis.get(&id) == Some(&LibraryAnalysisStatus::Complete)
+    });
+    session.request_shutdown();
+}
+
+/// A cancelled scan cannot publish tags or measurements after its occurrence has been removed.
+fn cancel_stalled_index(scheme: &str, port: u16) {
+    use resolibre_core::queue::QueueAction;
+    let folder = Directory::new(&format!("{scheme}://127.0.0.1:{port}/music"), "", "").unwrap();
+    let batch = folder.file("clip.wav").unwrap();
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    session
+        .submit(Action::ImportNetwork {
+            batch,
+            replace: false,
+        })
+        .unwrap();
+    let busy = wait(&session, "indexing", |s| s.analysis_pending == 1);
+    std::thread::sleep(Duration::from_millis(250));
+    let start = Instant::now();
+    session
+        .submit(Action::Queue(QueueAction::Remove(busy.tracks[0].id)))
+        .unwrap();
+    wait(&session, "retire indexing", |s| {
+        s.tracks.is_empty() && s.analysis_pending == 0 && s.library_analysis.is_empty()
+    });
+    drop(session);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+/// Count playable candidates only. A cancelled or oversized remote tree cannot yield a partial queue.
+fn large_import(folder: Directory, overflow: bool) {
+    use std::sync::atomic::AtomicUsize;
+    let found = AtomicUsize::new(0);
+    let cancel = AtomicBool::new(false);
+    if overflow {
+        let result = folder.expand_with_progress(&cancel, &found);
+        assert!(matches!(result, Err(crate::session::TRACK_LIMIT)));
+        return;
+    }
+    std::thread::scope(|scope| {
+        let job = scope.spawn(|| folder.expand_with_progress(&cancel, &found));
+        while !job.is_finished() && found.load(Ordering::Acquire) <= 1024 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(found.load(Ordering::Acquire) > 1024);
+        cancel.store(true, Ordering::Release);
+        assert!(job.join().unwrap().is_err());
+    });
+
+    cancel.store(false, Ordering::Release);
+    found.store(0, Ordering::Relaxed);
+    let batch = folder
+        .expand_with_progress(&cancel, &found)
+        .expect("large listing");
+    assert_eq!(found.load(Ordering::Acquire), 50_000);
+    assert_eq!(batch.paths.len(), 50_000);
+    assert!(batch.paths.windows(2).all(|pair| pair[0] < pair[1]));
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    session
+        .submit(Action::ImportNetwork {
+            batch,
+            replace: false,
+        })
+        .unwrap();
+    let full = wait(&session, "large import", |s| s.tracks.len() == 50_000);
+    assert_eq!(full.library_analysis.len(), 50_000);
+    assert!(full.current.is_none());
+    session.submit(Action::CancelAllAnalysis).unwrap();
+    wait(&session, "cancel analysis", |s| s.analysis_pending == 0);
+    let extra = folder.file("one-more.flac").unwrap();
+    session
+        .submit(Action::ImportNetwork {
+            batch: extra,
+            replace: false,
+        })
+        .unwrap();
+    let rejected = wait(&session, "full queue", |s| s.error.is_some());
+    assert!(rejected.saved.paths == full.saved.paths);
+    assert_eq!(rejected.error.as_deref(), Some(crate::session::TRACK_LIMIT));
+    full.saved.validate().unwrap();
+}
+
+/// Play two independent remote recordings through a single handover, then lose the next file.
+fn mix(folder: Directory, expect_tempo: bool) {
+    use crate::session::{LibraryAnalysisStatus, MixStatus};
+    use resolibre_core::queue::QueueAction;
+
+    let cache = tempfile::tempdir().unwrap();
+    let session =
+        Session::start_with_analysis_cache(AudioOutput::Silent, Some(cache.path().join("cache")))
+            .unwrap();
+    let batch = folder
+        .files(&[
+            "First.flac".into(),
+            "Second.flac".into(),
+            "Missing.flac".into(),
+        ])
+        .unwrap();
+    session
+        .submit(Action::ImportNetwork {
+            batch,
+            replace: false,
+        })
+        .unwrap();
+    let queued = wait(&session, "measure pair", |s| {
+        s.tracks.len() == 3
+            && s.tracks[..2].iter().all(|track| {
+                s.library_analysis.get(&track.id) == Some(&LibraryAnalysisStatus::Complete)
+            })
+    });
+    session
+        .submit(Action::Queue(QueueAction::Select(queued.tracks[0].id)))
+        .unwrap();
+    wait(&session, "play first", |s| {
+        s.network && s.state == SessionState::Playing
+    });
+    session.submit(Action::SetMix(true)).unwrap();
+    let expected = if expect_tempo {
+        MixStatus::Ready
+    } else {
+        MixStatus::ReadyCrossfade
+    };
+    let ready = wait(&session, "prepare remote transition", |s| {
+        s.error.is_some() || s.mix_status == expected
+    });
+    assert!(
+        ready.mix_enabled && ready.error.is_none(),
+        "stage enable remote transition"
+    );
+    session
+        .submit(Action::Seek {
+            generation: ready.generation,
+            seconds: ready.mix_region.unwrap().start - 0.4,
+        })
+        .unwrap();
+    let overlap = wait(&session, "overlap", |s| s.audible_next.is_some());
+    assert_eq!(overlap.audible_next.unwrap().index, 1);
+    assert_eq!(overlap.next_rhythm.is_some(), expect_tempo);
+    session.submit(Action::TogglePause).unwrap();
+    wait(&session, "pause both", |s| s.state == SessionState::Paused);
+    session.submit(Action::Next).unwrap();
+    let focused = wait(&session, "focus incoming", |s| s.display_next);
+    assert_eq!(focused.media_track_id(), Some(queued.tracks[1].id));
+    let revision = session
+        .submit(Action::MediaSeek {
+            generation: ready.generation,
+            id: 0,
+            seconds: 5.0,
+            relative: false,
+        })
+        .unwrap();
+    let unchanged = wait(&session, "reject outgoing seek", |s| s.revision >= revision);
+    assert!(unchanged.display_next && unchanged.current == Some(0));
+    session.submit(Action::TogglePause).unwrap();
+    let promoted = wait(&session, "adopt remote", |s| {
+        s.current == Some(1) && s.state == SessionState::Playing
+    });
+    assert!(promoted.network && promoted.audible_next.is_none());
+    assert_eq!(promoted.generation, ready.generation + 1);
+    assert!(promoted.position.unwrap() > 1.0);
+    let fallback = wait(&session, "missing next", |s| {
+        s.mix_status == MixStatus::Unavailable
+    });
+    assert_eq!(fallback.current, Some(1));
+    assert_eq!(fallback.state, SessionState::Playing);
+    assert!(fallback.error.is_none());
+    session.submit(Action::SetMix(false)).unwrap();
+    wait(&session, "disable", |s| {
+        !s.mix_enabled && s.mix_status == MixStatus::Off
+    });
+}
+
+/// Cross both source boundaries without a persistent cache. Seeking the incoming
+/// timeline must adopt its actual player, controls and source classification.
+fn mixed_sources(folder: Directory) {
+    use crate::session::{LibraryAnalysisStatus, MixStatus};
+    use resolibre_core::queue::QueueAction;
+
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    let commands = [
+        Action::ImportNetwork {
+            batch: folder.file("First.flac").unwrap(),
+            replace: false,
+        },
+        Action::Add(vec!["local.flac".into()]),
+        Action::ImportNetwork {
+            batch: folder.file("Second.flac").unwrap(),
+            replace: false,
+        },
+    ];
+    for command in commands {
+        let revision = session.submit(command).unwrap();
+        wait(&session, "append source", |s| s.revision >= revision);
+    }
+    let queue = wait(&session, "mixed queue", |s| {
+        s.tracks.len() == 3
+            && [0, 2].iter().all(|index| {
+                s.library_analysis.get(&s.tracks[*index].id)
+                    == Some(&LibraryAnalysisStatus::Complete)
+            })
+    });
+    session.submit(Action::SetMix(true)).unwrap();
+    session
+        .submit(Action::Queue(QueueAction::Select(queue.tracks[0].id)))
+        .unwrap();
+    for index in 0..2 {
+        let ready = wait(&session, "prepare mixed pair", |s| {
+            s.current == Some(index) && s.mix_status == MixStatus::Ready
+        });
+        assert_eq!(ready.network, index == 0);
+        session
+            .submit(Action::Seek {
+                generation: ready.generation,
+                seconds: ready.mix_region.unwrap().start - 0.3,
+            })
+            .unwrap();
+        wait(&session, "mixed overlap", |s| s.audible_next.is_some());
+        session.submit(Action::Next).unwrap();
+        let focused = wait(&session, "mixed focus", |s| s.display_next);
+        assert_eq!(
+            focused.next_rhythm.unwrap().queue_id,
+            queue.tracks[index + 1].id
+        );
+        session
+            .submit(Action::MediaSeek {
+                generation: ready.generation,
+                id: queue.tracks[index + 1].id,
+                seconds: 2.0,
+                relative: false,
+            })
+            .unwrap();
+        let adopted = wait(&session, "mixed seek", |s| {
+            s.current == Some(index + 1) && s.position.is_some_and(|p| (1.9..2.6).contains(&p))
+        });
+        assert_eq!(adopted.network, index == 1);
+        assert_eq!(adopted.generation, ready.generation + 1);
+    }
 }

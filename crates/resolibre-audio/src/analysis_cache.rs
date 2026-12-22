@@ -39,18 +39,45 @@ impl CacheConfig {
         }
     }
 
-    /// Opens bounded metadata storage on the metadata worker, sharing the private profile boundary.
-    pub(crate) fn metadata_database(&self) -> Option<AnalysisCache> {
-        let result = AnalysisCache::open(&self.directory).and_then(|database| {
-            database.prepare_metadata()?;
-            Ok(database)
-        });
-        match result {
-            Ok(database) => Some(database),
-            Err(_) => {
-                self.warn();
-                None
-            }
+    /// Reuse only a validated full report. An orphaned digest must fall back to fresh work.
+    pub(crate) fn report(
+        &self,
+        facts: &[u8],
+    ) -> Option<(resolibre_core::analysis::TrackAnalysis, [u8; 32])> {
+        let database = self.database()?;
+        let identity = database
+            .track_source(facts)
+            .inspect_err(|_| self.warn())
+            .ok()??;
+        let report = database
+            .track_snapshot(&identity.digest)
+            .inspect_err(|_| self.warn())
+            .ok()??;
+        Some((report, identity.digest))
+    }
+
+    /// Restore bounded display fields, without granting access to a file or restoring artwork.
+    pub(crate) fn labels(&self, facts: &[u8]) -> Option<crate::metadata::Details> {
+        let database = self.database()?;
+        let record = database
+            .metadata(facts)
+            .inspect_err(|_| self.warn())
+            .ok()??;
+        Some(record.into())
+    }
+
+    /// A failed cache write never prevents displaying fresh tags.
+    pub(crate) fn save_labels(&self, facts: &[u8], details: &crate::metadata::Details) {
+        let Some(mut database) = self.database() else {
+            return;
+        };
+        let record = resolibre_storage::metadata::Metadata {
+            title: details.title.clone(),
+            search_text: details.search_text.clone(),
+            duration_seconds: details.duration_seconds,
+        };
+        if database.save_metadata(facts, &record).is_err() {
+            self.warn();
         }
     }
 

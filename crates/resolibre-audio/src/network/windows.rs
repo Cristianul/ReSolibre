@@ -33,7 +33,7 @@ impl Channel {
             }
         }
         let mut child = command
-            .args(["-I", "-S", "-c", include_str!("reader.py")])
+            .args(["-I", "-S", "-c", super::READER])
             .stdin(Stdio::piped())
             .stdout(output)
             .stderr(Stdio::null())

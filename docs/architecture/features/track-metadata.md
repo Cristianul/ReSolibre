@@ -12,8 +12,11 @@ The [analysis plan](../../plans/track-analysis-plan.md) remains separate and act
 
 ## Current Behavior
 
-The session loads unchanged Library metadata from private SQLite storage in one
-background batch on restore. Misses are probed; startup never hashes audio. Container artist/title tags take precedence over the first audio stream's
+[Network](network-playback.md) reuses verified labels or probes headers.
+Full probes supersede them. Never index temporary files.
+
+The session loads unchanged local Library metadata from private SQLite storage in one
+background batch on restore. Metadata misses are probed. Container artist/title tags take precedence over the first audio stream's
 tags. Display `Artist – Title`, title alone when artist is absent, or the sanitized
 filename when title is absent/unreadable. Case-insensitive keys, Unicode, control/
 bidi neutralization and 160 characters per field apply. Both views share labels; paths/order/playback are unchanged.
@@ -37,7 +40,7 @@ Regular files only; symlinks/FIFOs are rejected. Both phases share a 3 s deadlin
 at 64 KiB; source pictures at 4096 px per side and 4,194,304 pixels. Result RGBA is
 512² / 1 MiB. File identity/size/change timestamps must match after inspection.
 Only current and prepared-next cover bytes (plus the previous UI image during handover) and at most
-1024 bounded labels/search records survive in memory.
+50,000 bounded labels/search records stay in RAM.
 Reopening re-probes that source; edits to unselected files await re-add/reopen.
 Unavailable helpers/media use fallbacks, with one sanitized warning per session.
 Sources are never modified. No technical lossless/authenticity claims are inferred.
@@ -53,7 +56,7 @@ finite 0..u32::MAX seconds, truncating fractions. Rows/totals show `mm:ss` below
 one hour, else `HH:mm:ss`. `library_duration.rs` sums all occurrences, independent
 of search/TRIM/FADE. Unknown: `--:--`; partial totals: `+`; empty: `00:00`.
 Durations refresh on queue revisions. `analysis/analysis.sqlite3` also holds bounded
-`metadata_v1` rows (4,096, no artwork): title, search tags and duration. Keys include
+`media_v2` rows (50,000): title, search tags and duration. Local keys include
 device/inode, size, mtime and ctime; they are freshness hints, not content hashes.
 Changed/inaccessible files cannot reuse rows; current cover still probes separately.
 Storage errors fall back to probing; database security/size limits remain shared.

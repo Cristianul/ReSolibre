@@ -13,6 +13,8 @@ export component TextField inherits FocusScope {
     callback accepted();
     // Return typing focus after a companion clear action.
     public function focus-input() { input.focus(); }
+    // Protocol buttons prefill the path prefix before handing typing back to the editor.
+    public function focus-end() { input.focus(); input.set-selection-offsets(root.text.character-count, root.text.character-count); }
     init => { if root.autofocus { input.focus(); } }
     key-pressed(event) => {
         if event.text == Key.Escape { root.dismissed(); return accept; }

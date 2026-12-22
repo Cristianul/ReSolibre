@@ -10,7 +10,7 @@ export component NetworkDialog inherits Rectangle {
     background: #00000090;
     TouchArea { clicked => { root.dismiss(); } }
     FocusScope {
-        width: min(616px, root.width - 32px); height: 224px;
+        width: min(616px, root.width - 32px); height: 208px;
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
         key-pressed(event) => {
             if event.text == Key.Escape { root.dismiss(); return accept; }
@@ -20,30 +20,31 @@ export component NetworkDialog inherits Rectangle {
             background: Theme.inset; border-radius: 6px; border-width: 1px; border-color: Theme.edge;
             TouchArea {}
             VerticalLayout {
-                padding: 16px; spacing: 8px;
+                padding: 12px; spacing: 6px;
                 Text { text: @tr("Open network track"); color: Theme.text; font-size: 17px; font-weight: 600; }
-                Text { text: @tr("SMB · SMB3 encrypted · FTP anonymous · FTPS explicit TLS"); color: Theme.muted; font-size: 12px; }
+                Text { text: @tr("SMB · SMB3 encrypted · SFTP · FTP anonymous · FTPS explicit TLS"); color: Theme.muted; font-size: 12px; }
                 address := TextField {
-                    height: 32px; label: @tr("Network file address"); autofocus: true;
+                    height: Theme.compact-control; label: @tr("Network file address"); autofocus: true;
                     placeholder: "smb://server/share/folder/song.flac";
                     dismissed => { root.dismiss(); }
+                    edited(value) => { account.text = ""; secret.text = ""; }
                     accepted => { account.focus-input(); }
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     account := TextField {
-                        height: 32px; label: @tr("Account"); placeholder: @tr("Account or DOMAIN\\user · optional");
+                        height: Theme.compact-control; label: @tr("Account"); placeholder: @tr("Account or DOMAIN\\user · optional");
                         dismissed => { root.dismiss(); }
                         accepted => { secret.focus-input(); }
                     }
                     secret := TextField {
-                        height: 32px; label: @tr("Password"); placeholder: @tr("Password · never saved"); password: true;
+                        height: Theme.compact-control; label: @tr("Password"); placeholder: @tr("Password · never saved"); password: true;
                         dismissed => { root.dismiss(); }
                         accepted => { root.play(); }
                     }
                 }
                 Text {
-                    text: root.error == "" ? @tr("Leave both fields empty for guest access. Stop returns to your local queue.") : root.error;
+                    text: root.error == "" ? @tr("SFTP requires a known SSH host. Leave both fields empty for guest access.") : root.error;
                     color: root.error == "" ? Theme.muted : Theme.error; font-size: 12px; wrap: word-wrap;
                 }
                 HorizontalLayout {

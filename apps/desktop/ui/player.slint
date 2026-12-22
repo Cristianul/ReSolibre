@@ -1,5 +1,5 @@
-import { NetworkRow, NetworkAction } from "components/network-browser.slint";
-export { NetworkRow, NetworkAction }
+import { MusicPicker, MusicPlace, MusicEntry } from "music-picker.slint";
+export { MusicPicker, MusicPlace, MusicEntry }
 import { NetworkDialog } from "components/network-dialog.slint";
 import { ShortcutScope, ShortcutAction } from "components/keyboard-shortcuts.slint";
 export { ShortcutAction }
@@ -34,9 +34,10 @@ export component PlayerWindow inherits Window {
     icon: Branding.logo;
     no-frame: true;
     resize-border-width: 6px;
-    preferred-width: 800px;
+    out property <length> initial-width: 660px;
+    preferred-width: root.initial-width;
     preferred-height: root.window-height-for-eq(root.eq-expanded || root.eq-reveal > 0);
-    min-width: 760px;
+    min-width: 632px;
     // Relax the constraint at close intent; the native resize waits for the slide to finish.
     min-height: root.window-height-for-eq(root.eq-expanded);
     background: transparent;
@@ -122,7 +123,8 @@ export component PlayerWindow inherits Window {
     in property <bool> picking: false;
     in property <[TrackRow]> tracks;
     in property <[AnalysisRow]> analysis-states;
-    in property <bool> analysis-busy;
+    in property <int> analysis-pending;
+    out property <bool> analysis-busy: root.analysis-pending > 0;
     in property <string> analysis-summary;
     callback analyze-track(string);
     callback analyze-all();
@@ -143,6 +145,7 @@ export component PlayerWindow inherits Window {
     callback open-themes();
     in-out property <bool> app-menu-open;
     in-out property <bool> reset-confirm;
+    out property <bool> cache-only: true;
     in property <string> reset-failure;
     callback reset-application();
     callback exit-player();
@@ -163,13 +166,6 @@ export component PlayerWindow inherits Window {
     in property <float> drop-y: 48;
     in property <string> import-status;
     callback drop-choice(int);
-    in property <[NetworkRow]> network-rows;
-    in property <string> network-location;
-    in property <string> network-message;
-    in property <bool> network-busy;
-    in property <bool> network-up;
-    callback network-connect(string, string, string, bool);
-    callback network-action(NetworkAction, int);
     in property <bool> network-available;
     in-out property <bool> network-dialog;
     callback open-network(string, string, string) -> string;
@@ -191,13 +187,14 @@ export component PlayerWindow inherits Window {
     callback glide-volume(float);
     callback select-track(string);
     callback remove-track(string);
+    callback edit-selection([string], bool);
     callback move-track(string, bool);
     callback reorder-track(string, string, bool);
     callback eq-visibility-changed(bool);
 
     // One source of heights for the fixed EQ drawer, native resizing and tests.
     public pure function window-height-for-eq(expanded: bool) -> length {
-        return expanded ? 516px : 264px;
+        return expanded ? Theme.expanded-height : Theme.player-height;
     }
 
     // Visibility never changes the audio bypass state or the separate playlist.
@@ -233,6 +230,7 @@ export component PlayerWindow inherits Window {
     callback adjust-volume(float);
     callback toggle-mute();
     callback find-library();
+    callback over-library(float, float) -> bool;
     callback analyze-selection();
     callback shortcut(ShortcutAction);
     // Route typed shortcuts from all hosts through the existing button actions.
@@ -276,13 +274,13 @@ export component PlayerWindow inherits Window {
 
         // Paint the drawer first: the stationary player occludes its top throughout the slide.
         if root.eq-expanded || root.eq-reveal > 0: Rectangle {
-            x: 12px;
-            width: root.width - 24px;
-            height: max(258px, root.height - root.window-height-for-eq(false) + 6px);
+            x: Theme.compact-padding;
+            width: root.width - 2 * self.x;
+            height: max(Theme.expanded-height, root.height) - Theme.player-height + 6px;
             y: root.window-height-for-eq(false) - 6px - (1 - root.eq-reveal) * (self.height - 6px);
             PulloutDrawer { }
             EqualizerPanel {
-                x: 8px; y: 12px; width: parent.width - 16px; height: parent.height - 24px;
+                x: 6px; y: 10px; width: parent.width - 12px; height: parent.height - 20px;
                 spectrum: root.spectrum;
                 preamp-minimum: root.eq-preamp-minimum; preamp-maximum: root.eq-preamp-maximum;
                 bands: root.eq-bands; eq-enabled: root.eq-enabled; preamp: root.eq-preamp;
@@ -302,8 +300,8 @@ export component PlayerWindow inherits Window {
             height: root.window-height-for-eq(false);
             WindowSurface { }
             VerticalLayout {
-                padding: 12px;
-                spacing: 8px;
+                padding: Theme.compact-padding;
+                spacing: Theme.compact-gap;
                 WindowHeader {
                     begin-group-move => { root.begin-group-move() }
                     update-group-move => { root.update-group-move(); }
@@ -316,9 +314,9 @@ export component PlayerWindow inherits Window {
                     themes-menu := ActionButton { width: 32px; compact: true; quiet: true; icon: @image-url("assets/menu.svg"); label: @tr("Application menu"); enabled: (!root.closing && !root.settings-loading); clicked => { root.app-menu-open = !root.app-menu-open; } }
                 }
                 HorizontalLayout {
-                    height: 206px; spacing: 12px;
+                    height: 176px; spacing: 10px;
                     Rectangle {
-                        width: 206px; height: 206px;
+                        width: 176px; height: 176px;
                         CollectionArtwork { width: parent.width; height: parent.height; artwork: root.cover-image; has-cover: root.has-cover; loading: root.cover-loading; }
                         artwork-hover := WindowDragArea {
                             movable: root.passive-drag-enabled;
@@ -337,11 +335,11 @@ export component PlayerWindow inherits Window {
                         }
                     }
                     VerticalLayout {
-                        spacing: 4px;
+                        spacing: 2px;
                         Rectangle {
-                            height: 46px;
+                            height: 42px;
                             VerticalLayout {
-                                spacing: 2px;
+                                spacing: 0px;
                                 WindowDragArea {
                                     height: 26px;
                                     movable: root.passive-drag-enabled && !root.title-group-moving;
@@ -350,7 +348,7 @@ export component PlayerWindow inherits Window {
                                         visible: root.visible-title-mix < 1;
                                         opacity: 1 - root.visible-title-mix;
                                         list-entry: true; background: transparent; content-padding: 0px; compact: true;
-                                        show-icon: false; align-left: true; caption-size: 25px; caption-weight: 600;
+                                        show-icon: false; align-left: true; caption-size: 21px; caption-weight: 600;
                                         caption: root.track-title; scroll-caption: true;
                                         animate-caption: !root.reduced-motion && !root.minimized && !root.eq-dialog-open;
                                         label: @tr("Show current track in library");
@@ -366,7 +364,7 @@ export component PlayerWindow inherits Window {
                                         visible: root.visible-title-mix > 0 && root.incoming-title != "";
                                         opacity: root.visible-title-mix;
                                         list-entry: true; background: transparent; content-padding: 0px; compact: true;
-                                        show-icon: false; align-left: true; caption-size: 25px; caption-weight: 600;
+                                        show-icon: false; align-left: true; caption-size: 21px; caption-weight: 600;
                                         caption: root.incoming-title; scroll-caption: true;
                                         animate-caption: !root.reduced-motion && !root.minimized && !root.eq-dialog-open;
                                         label: @tr("Show incoming track in library");
@@ -390,7 +388,7 @@ export component PlayerWindow inherits Window {
                             }
                         }
                         HorizontalLayout {
-                            spacing: 4px; height: 28px;
+                            spacing: 4px; height: 26px;
                             Text { text: root.time-label; color: Theme.text; font-size: 12px; vertical-alignment: center; min-width: 38px; }
                             if root.mix-remaining-label != "": Text {
                                 text: root.mix-remaining-label;
@@ -399,7 +397,7 @@ export component PlayerWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             ControlSlider {
-                                label: @tr("Playback position"); minimum: 0; maximum: max(1, root.duration); step: 1;
+                                min-height: 26px; label: @tr("Playback position"); minimum: 0; maximum: max(1, root.duration); step: 1;
                                 spectrum: root.spectrum;
                                 value: root.position; enabled: root.can-seek && (!root.closing && !root.settings-loading);
                                 skipped-start: root.trim-regions ? root.trim-start / max(1, root.duration) : 0;
@@ -412,10 +410,10 @@ export component PlayerWindow inherits Window {
                             Text { text: root.duration-label; color: Theme.muted; font-size: 12px; vertical-alignment: center; min-width: 38px; horizontal-alignment: right; }
                         }
                         HorizontalLayout {
-                            spacing: 8px; height: 80px;
-                            play-button := TransportButton { diameter: 76px; primary: true; label: root.playing ? @tr("Pause") : @tr("Play"); icon: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg"); enabled: root.can-play && (!root.closing && !root.settings-loading); clicked => { root.play-pause(); } }
+                            spacing: Theme.compact-gap; height: 60px;
+                            play-button := TransportButton { diameter: 60px; primary: true; label: root.playing ? @tr("Pause") : @tr("Play"); icon: root.playing ? @image-url("assets/pause.svg") : @image-url("assets/play.svg"); enabled: root.can-play && (!root.closing && !root.settings-loading); clicked => { root.play-pause(); } }
                             TransportButton {
-                                diameter: 48px; label: @tr("Previous track");
+                                diameter: 42px; label: @tr("Previous track");
                                 icon: @image-url("assets/skip-back.svg");
                                 active: root.previous-navigates && (!root.closing && !root.settings-loading);
                                 signal: Theme.skipped;
@@ -427,7 +425,7 @@ export component PlayerWindow inherits Window {
                                 clicked => { if root.can-previous { root.previous(); } }
                             }
                             TransportButton {
-                                diameter: 48px; label: @tr("Next track");
+                                diameter: 42px; label: @tr("Next track");
                                 icon: @image-url("assets/skip-forward.svg");
                                 enabled: (root.can-next || root.can-seek) && (!root.closing && !root.settings-loading);
                                 hold-enabled: root.can-seek && (!root.closing && !root.settings-loading);
@@ -437,7 +435,7 @@ export component PlayerWindow inherits Window {
                                 clicked => { if root.can-next { root.next(); } }
                             }
                             TransportButton { diameter: 42px; label: @tr("Stop"); icon: @image-url("assets/stop.svg"); enabled: root.can-play && (!root.closing && !root.settings-loading); clicked => { root.stop(); } }
-                            LiveSpectrum { levels: root.live-levels; available: root.live-available; spectrum: root.spectrum; }
+                            LiveSpectrum { height: play-button.diameter; levels: root.live-levels; available: root.live-available; spectrum: root.spectrum; }
                             ControlSlider {
                                 width: play-button.diameter; min-height: play-button.diameter;
                                 rotary: true; spectrum: root.spectrum; label: @tr("Application volume");
@@ -448,23 +446,23 @@ export component PlayerWindow inherits Window {
                             }
                         }
                         HorizontalLayout {
-                            height: 44px; spacing: 8px;
+                            height: 42px; spacing: Theme.compact-gap;
                             PanelKey { legend: "SHFL"; label: root.shuffle ? @tr("Shuffle on") : @tr("Shuffle off"); active: root.shuffle; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-shuffle(); } }
                             PanelKey { legend: "REP"; mode-caption: root.repeat-mode == RepeatState.all ? "ALL" : root.repeat-mode == RepeatState.one ? "ONE" : ""; label: root.repeat-mode == RepeatState.off ? @tr("Repeat off") : root.repeat-mode == RepeatState.all ? @tr("Repeat all") : @tr("Repeat one"); active: root.repeat-mode != RepeatState.off; enabled: (!root.closing && !root.settings-loading); clicked => { root.cycle-repeat(); } }
                             PanelKey { legend: "TRIM"; signal: Theme.skipped; label: root.trim-enabled ? @tr("Trim on") : @tr("Trim off"); active: root.trim-enabled; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-trim(); } }
                             PanelKey { legend: "FADE"; mode-caption: root.fade-mode == 1 ? "IN" : root.fade-mode == 2 ? "OUT" : root.fade-mode == 3 ? "IN/OUT" : ""; label: root.fade-mode == 1 ? @tr("Fade in") : root.fade-mode == 2 ? @tr("Fade out") : root.fade-mode == 3 ? @tr("Fade in and out") : @tr("Fade off"); active: root.fade-mode != 0; enabled: (!root.closing && !root.settings-loading); clicked => { root.cycle-fade(); } }
                             PanelKey { legend: "MIX"; mode-caption: root.mix-caption; label: root.mix-enabled ? @tr("Mix on") : @tr("Mix off"); active: root.mix-enabled; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-mix(); } }
-                            Rectangle { min-width: 8px; horizontal-stretch: 1; }
+                            Rectangle { min-width: 0px; horizontal-stretch: 1; }
                             // Decorative grouping only; the two keys retain independent focus and actions.
                             Rectangle {
-                                width: 148px; height: 40px;
+                                width: 2 * Theme.panel-key-width + 16px; height: 40px;
                                 Rectangle {
                                     y: -2px; width: parent.width; height: parent.height + 4px;
                                     border-width: 1px; border-color: Theme.edge; border-radius: 5px;
                                 }
                                 HorizontalLayout {
-                                    padding-left: 6px; padding-right: 6px;
-                                    spacing: 12px;
+                                    padding-left: 5px; padding-right: 5px;
+                                    spacing: Theme.compact-gap;
                                     eq-tab := PanelKey { legend: "EQ"; label: @tr("Equalizer"); active: root.eq-expanded; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-equalizer(); } }
                                     playlist-tab := PanelKey { legend: "LIB"; label: @tr("Library"); active: root.playlist-visible; enabled: (!root.closing && !root.settings-loading); clicked => { root.toggle-playlist(); } }
                                 }
@@ -499,7 +497,7 @@ export component PlayerWindow inherits Window {
             exit-player => { root.app-menu-open = false; root.exit-player(); }
             dismiss => { root.app-menu-open = false; themes-menu.focus(); }
             choose-theme(spectrum) => { root.select-theme(spectrum); root.app-menu-open = false; themes-menu.focus(); }
-            reset => { root.app-menu-open = false; root.reset-confirm = true; }
+            reset(cache-only) => { root.cache-only = cache-only; root.app-menu-open = false; root.reset-confirm = true; }
         }
         if root.network-dialog && !root.closing && !root.in-tray: NetworkDialog {
             submit(address, account, password) => { return root.open-network(address, account, password); }
@@ -507,7 +505,7 @@ export component PlayerWindow inherits Window {
         }
         ResetDialog {
             visible: root.reset-confirm || root.reset-failure != "";
-            failure: root.reset-failure;
+            failure: root.reset-failure; cache-only: root.cache-only;
             cancel => { root.reset-confirm = false; themes-menu.focus(); }
             confirm => { root.reset-application(); }
             close-app => { root.exit-player(); }

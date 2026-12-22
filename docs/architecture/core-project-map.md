@@ -6,12 +6,12 @@
 | --- | --- |
 | [Queue](../../crates/resolibre-core/src/queue.rs) | Edits/[replacement](features/local-file-import.md); [order](features/queue-playback-order.md) |
 | [Session](../../crates/resolibre-audio/src/session/mod.rs) | [TRIM/FADE](features/playback-edges.md) |
-| [Audio](../../crates/resolibre-audio/src/lib.rs) | libmpv; [MIX](features/dj-mix.md) |
+| [Audio](../../crates/resolibre-audio/src/lib.rs) | libmpv [local/SMB MIX](features/dj-mix.md) |
 | [FFI](../../crates/resolibre-audio/src/ffi.rs) | API |
 | [Platform I/O](../../crates/resolibre-audio/src/platform.rs) | [Windows](../development/windows-native.md) retained files/pipes |
 | [Analysis](features/track-analysis.md) | [Live](features/live-spectrum.md)/[cache](features/analysis-cache.md)/[batch](features/library-analysis.md) |
-| [Provenance](features/lossy-source-detection.md) | Offline lossy-source evidence/model |
-| [Metadata](features/track-metadata.md) | Tags/covers |
+| [Provenance](features/lossy-source-detection.md) | Lossy-source evidence |
+| [Metadata](features/track-metadata.md) | Cached tags/covers |
 | [local-play](../../crates/resolibre-audio/examples/local-play.rs) | CLI/memory |
 | [Tests](../../crates/resolibre-audio/tests/local_playback.rs) | Playback |
 | [CLI](../../tools/check_local_playback.py) | Isolation |
@@ -20,7 +20,7 @@
 [Playback](features/local-playback.md).
 [Desktop](features/local-desktop-player.md); [restore](features/session-persistence.md).
 [Controls](../testing/playback-responsiveness-validation.md).
-[Plan](../plans/local-desktop-player-plan.md); [SMB/FTP I/O](features/network-playback.md).
+[Plan](../plans/local-desktop-player-plan.md); [Network I/O](features/network-playback.md).
 
 | Target | Read for |
 | --- | --- |

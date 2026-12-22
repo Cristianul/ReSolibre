@@ -14,9 +14,9 @@ positioning. See their owning modules.
 ## Current Behavior
 
 Titles [scroll](playlist-interactions.md), flush left without hover fill or padding.
-Seek spans transport/volume. SHFL/REP/TRIM/FADE align left; framed EQ/LIB align right.
+Seek spans transport/volume. SHFL/REP/TRIM/FADE/MIX align left; framed EQ/LIB align right.
 TRIM is yellow.
-A brush opens Themes. EQ overlaps beneath the player without rails or a gap;
+The menu opens Themes. EQ overlaps beneath the player without rails or a gap;
 Library stays separate. Both default visible; Green/Spectrum share behavior.
 Shared frameless chrome drags from the title button and passive chassis, readout, cover
 and EQ gaps, with 6 px resize borders. Main has minimize/maximize/Close; Library
@@ -25,9 +25,10 @@ Analysis and Themes also drag from passive content and margins.
 LIB hides it. Main Close saves/stops.
 Short title clicks still reveal Library; other buttons, sliders, menus, row gestures
 and resize edges keep their actions.
-[Covers](track-metadata.md): 206² centered fill.
+[Covers](track-metadata.md): 176² centered fill.
 Hosts share 6 px transparent corners, a fine lip and shallow brushed faceplate.
-Library uses recessed 36 px rows, no outer rim and a shaded footer. Buttons have
+Library uses recessed 29 px rows and one footer for Open, Search, analysis and totals.
+Search takes space only while open. Buttons have
 no focus rings; keyboard, hover/press and active states remain.
 Dropdowns: dark inset, fine rim, white chevron; toolkit input.
 
@@ -46,7 +47,7 @@ EQ follows the Spectrum reference: dark inset, long filled rails, 13 ticks and
 18×26 px metal caps. Values replace frequency labels on hover/drag/focus; preamp
 has a ±2 dB scale. On/Off sits left, presets/Save right; no Reset/heading/footer. Caps
 use thin sockets; circles are antialiased. Plates retain 64 faint lines.
-Volume matches Play's 76 px diameter, without a caption; pointer and Spectrum segments remain.
+Volume matches Play's 60 px diameter, without a caption; pointer and Spectrum segments remain.
 Forest: 1254² PNG (~6 MiB), not metadata. Brand master: `docs/design/icon.png`;
 256² runtime copy: `ui/assets/resolibre.png` (256 KiB). `branding.slint` shares header/
 native icons; XDG ID: `resolibre`. Install checkout launcher: `python3 tools/install_desktop.py`.
@@ -73,7 +74,7 @@ input without bypassing DSP. `RESOUL_REDUCED_MOTION=1` removes the transition.
 [Validation and decisions](../../testing/player-appearance-validation.md).
 Compiled controls check chooser reuse/close/shutdown, selection isolation, keyboard,
 defaults, palette isolation, seek generation and EQ sweeps. Isolated native renders
-cover both palettes, 760/800 widths, 1x/2x, Unicode/long titles, empty/error states
+cover both palettes, 632/660 widths, 1x/2x, Unicode/long titles, empty/error states
 and detached hosts. Native silent playback exercises panel/palette changes and EQ.
 Pointer tests cover passive drag routing, control clicks and disabled movement.
 

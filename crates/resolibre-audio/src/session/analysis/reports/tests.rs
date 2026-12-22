@@ -21,16 +21,16 @@ fn five_plots_do_not_evict_small_measurements() {
     let first = report();
     let weak = Arc::downgrade(&first);
     let expected = TrackAnalysisSummary::from(first.as_ref());
-    store.remember(0, first, Some([42; 32]));
+    store.remember(0, first, Some([42; 32]), None);
     let other = report();
     for id in 1..5 {
-        store.remember(id, Arc::clone(&other), None);
+        store.remember(id, Arc::clone(&other), None, None);
     }
     assert!(store.plot(0).is_some());
-    store.remember(5, Arc::clone(&other), None);
+    store.remember(5, Arc::clone(&other), None, None);
     assert!(store.plot(1).is_none(), "opening a plot updates recency");
     for id in 6..10_000 {
-        store.remember(id, Arc::clone(&other), None);
+        store.remember(id, Arc::clone(&other), None, None);
     }
     assert_eq!(store.plots.len(), 5);
     assert_eq!(store.entries.len(), 10_000);
@@ -81,9 +81,9 @@ fn evicted_plot_reloads_without_original_audio_and_rejects_wrong_data() {
         .save_track(&identity, &original)
         .unwrap();
     let mut store = Reports::default();
-    store.remember(0, Arc::clone(&original), Some(identity.digest));
+    store.remember(0, Arc::clone(&original), Some(identity.digest), None);
     for id in 1..6 {
-        store.remember(id, report(), None);
+        store.remember(id, report(), None, None);
     }
     assert!(store.plot(0).is_none());
     assert!(store.request(0));
@@ -113,7 +113,7 @@ fn stale_disk_completion_never_revives_old_analysis() {
     for close in [false, true] {
         let mut store = Reports::default();
         let original = report();
-        store.remember(0, Arc::clone(&original), Some([42; 32]));
+        store.remember(0, Arc::clone(&original), Some([42; 32]), None);
         assert!(store.request(0));
         let ticket = store.requested.unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -125,7 +125,7 @@ fn stale_disk_completion_never_revives_old_analysis() {
             store.cancel_view();
         } else {
             store.remove(0);
-            store.remember(0, report(), Some([42; 32]));
+            store.remember(0, report(), Some([42; 32]), None);
         }
         sender.send(Some((*original).clone())).unwrap();
         while !store.lookup.as_ref().unwrap().thread.is_finished() {
@@ -163,13 +163,25 @@ fn authorized_recording_reloads_evicted_plot_within_half_a_second() {
         .digest()
         .expect("authorized recording must support persistence");
     let mut store = Reports::default();
-    store.remember(0, Arc::clone(&original), Some(digest));
+    store.remember(0, Arc::clone(&original), Some(digest), None);
     for id in 1..6 {
-        store.remember(id, report(), None);
+        store.remember(id, report(), None, None);
     }
     assert!(store.plot(0).is_none());
     assert!(store.request(0));
     let loaded = read_plot(&mut store, &config).unwrap();
     assert_eq!(loaded.power_db, original.power_db);
     assert_eq!(loaded.sample_rate_hz, original.sample_rate_hz);
+}
+
+/// A replacement, different login or missing stamp cannot inherit a previous beat grid.
+#[test]
+fn remote_tempo_requires_matching_occurrence_and_file_facts() {
+    let mut store = Reports::default();
+    store.remember(1, report(), None, Some([1; 32]));
+    assert!(store.remote_tempo(1, [1; 32]).is_some());
+    assert!(store.remote_tempo(2, [1; 32]).is_none());
+    assert!(store.remote_tempo(1, [2; 32]).is_none());
+    store.remember(1, report(), None, None);
+    assert!(store.remote_tempo(1, [1; 32]).is_none());
 }

@@ -3,12 +3,12 @@
 ## Read When
 
 Changing content identity, durable BPM/beat/spectrogram results or profile storage.
-Use the `analysis-cache` reading profile. This is local original-audio caching.
+Use the `analysis-cache` reading profile. Includes network imports.
 
 ## Do Not Read For
 
 [Session intent](session-persistence.md), [analysis algorithms](track-analysis.md),
-[live visualization](live-spectrum.md), library indexing or remote sources.
+[live visualization](live-spectrum.md), catalogs or network setup.
 
 ## Current Behavior
 
@@ -31,22 +31,22 @@ fingerprint nor proof of lossless provenance. Artist/title are bounded display
 fields refreshed on reuse, never authorization. A bounded RIFF INFO fallback
 handles Symphonia 0.6.1's WAV metadata-log omission.
 
-Analysis jobs rehash audio; timestamps are not an integrity proof. Historical
+Playback and forced analysis rehash audio. Historical
 inspection keeps all small facts and five recent plots. Evicted plots reload by
 a previously verified digest on a separate profile-scoped reader, without music
 I/O; missing/invalid rows fall back to analysis. This never authorizes playback.
-Forced refresh, removal and shutdown release facts; the queue caps entries at 1,024.
+Forced refresh, removal and shutdown release facts; the queue holds ≤50,000.
 Linux/Windows use independent retained-file cursors and recheck identity before
 publication. Session generations reject stale work. Hashing/SQLite run only on
 workers. Desktop supplies the profile; tests/default sessions have no cache.
-Remote sources need scoped storage/access adapters.
 
-Library badge restoration uses an additive `track_sources_v1` index (at most 4,096
-file-fact/audio-hash pairs). This is a presentation hint only: analysis/playback reuse
-still hashes the original audio. The background status worker checks read access,
-regular-file identity and full-report validity; absent hints are populated by bounded
-hashing, including older cache entries, without decoding. Index hits do not refresh or
-overwrite descriptive tags. Missing/corrupt/evicted full reports never restore a badge.
+Schema 7 merges old metadata and source hints into `media_v2` (50,000 rows).
+Local keys use open file facts. [Network](network-playback.md) keys hash the
+protocol, host, port, path, account and file facts. No password. Reimport
+checks read access and matching facts before reusing labels or a valid full
+report without reading all audio. Same-stamp edits can be missed. Use Analyze
+to force refresh. Missing, corrupt or evicted reports never restore a badge.
+Local badge restoration can hash missing hints. Queued work handles its own checks.
 
 Hashing has a two-second cooperative deadline, 512 MiB input/read budget,
 16 MiB per probe/packet read phase and no whole-file buffer. Development builds
@@ -58,7 +58,7 @@ lookahead still resolves the actual native selected stream before publication.
 Local filesystem stalls and allocations internal to demuxers are not hard realtime
 bounded. Results describe original audio, independent of EQ, output volume or MIX.
 
-SQLite transactions use schema 6, defensive mode, untrusted-schema protection,
+SQLite uses defensive mode, untrusted-schema protection,
 50 ms lock waits, a 2 MiB page cache, no mmap and bounded result reads.
 Opening retries SQLite busy/locked errors twice with 10 ms backoff and revalidation.
 Cache opens query journal mode before requesting a change. Unknown schemas are
@@ -77,10 +77,9 @@ warning per session. Playback does not depend on storage success.
 Retention: at most 1,000 result rows and 192 MiB payload, LRU eviction, 4 MiB per
 result and a 256 MiB main-database ceiling. SQLite rollback journaling can add
 transaction storage temporarily. Unix directories/files are private (0700/0600);
-links, hard links, special files, shared permissions and oversized database files
-are rejected. The platform must supply a trusted private profile root. `clear()`
-removes analyses and vacuums this database; metadata remains; no desktop clear button yet.
-Deleting the dedicated analysis directory while closed also rebuilds the cache.
+links, shared permissions and oversized files are rejected. Use a private profile.
+Large tags can cause earlier eviction. Storage `clear()` removes only reports.
+[Reset cache](profile-reset.md) closes the player and removes the database and sidecars.
 Concurrent directory creation is revalidated. Windows checks opened file handles;
 an unlinked SQLite journal is harmless, while hardlinks/reparse points remain rejected.
 
@@ -108,15 +107,17 @@ offline-source reload under 0.5 s, profile isolation, corrupt/oversized rows, st
 completions and forced refresh. A maximum matrix reload measured 42 ms locally.
 Storage regressions cover concurrent creation, deleted Windows journals and hardlinks
 to the database and every journal/WAL/SHM sidecar.
-Cold identity probes remain separate: 0.67 s for a 76 MB FLAC, zero decoded seconds.
+Schema-six upgrade tests preserve labels, hints and reports. Cold hash: 0.67 s for 76 MB FLAC.
 
 Run `cargo test --workspace`; opt-in container checks:
 `cargo test -p resolibre-storage real_formats_retag_without_reanalysis -- --ignored`.
 They generate WAV/FLAC/MP3/AAC/Vorbis/Opus, change tags/covers/MP4 timing,
 reject multiple audio streams and preserve originals.
-The opt-in `persistent_cache_song_length_timing` uses a generated four-minute FLAC;
-one local run measured 2.15 s cold analysis versus 0.12 s for a reopened cache hit,
-including content hashing (3.9 MB compressed fixture; not a general benchmark).
+Opt-in `persistent_cache_song_length_timing` used a 3.9 MB four-minute FLAC.
+A local run measured 6.59 s cold, 51 ms reopened including hashing, 898,158
+report bytes. Storage's `measure_full_media_index` used 10,878,976 SQLite
+bytes for 50,000 synthetic rows including 3,100,000 tag bytes, no reports.
+Sizes and times depend on the material and hardware.
 `check_playback_responsiveness.py --session-worker --analysis-cache --trials 3`
 checks controls/resources with persistence; `check_mix.py` uses a private cache.
 Earlier Linux evidence: 188 workspace tests passed (36 opt-in excluded), plus eight

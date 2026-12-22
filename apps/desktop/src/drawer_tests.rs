@@ -65,7 +65,7 @@ fn capture(window: &PlayerWindow, phase: &str) {
     let scale = window.window().scale_factor();
     if phase == "open" {
         let x = (20.0 * scale) as usize;
-        let y = (264.0 * scale) as usize;
+        let y = (window.invoke_window_height_for_eq(false) * scale) as usize;
         let alpha = pixels.as_bytes()[(y * pixels.width() as usize + x) * 4 + 3];
         assert_eq!(
             alpha, 255,

@@ -1,6 +1,7 @@
 //! Presentation bindings, file chooser lifetime and snapshot-to-view conversion.
 
-use crate::{PlayerWindow, TrackRow, picker::Picker, submit};
+use crate::library_search::rows::{Marks, Tracks};
+use crate::{PlayerWindow, picker::Picker, submit};
 use resolibre_audio::session::{Command, Session, Snapshot};
 use resolibre_core::queue::{QueueAction, RepeatMode};
 use resolibre_core::session::{SessionState, Volume};
@@ -25,10 +26,10 @@ pub struct Controller {
     preset_picker: Option<Picker>,
     preset_export: Option<resolibre_core::equalizer::preset::Preset>,
     preset_draft: Option<resolibre_core::equalizer::Equalizer>,
-    picker: Option<Picker>,
+    picker: Option<crate::picker::music::Explorer>,
+    offered_reconnect: Option<(u64, u64)>,
     imports: crate::file_import::Importer,
     dropped: Option<DropBatch>,
-    browser: browser::Browser,
     expected_revision: u64,
     queue_revision: u64,
     analysis_pending: usize,
@@ -59,9 +60,9 @@ impl Controller {
             preset_export: None,
             preset_draft: None,
             picker: None,
+            offered_reconnect: None,
             imports: Default::default(),
             dropped: None,
-            browser: Default::default(),
             expected_revision: 0,
             queue_revision: 0,
             analysis_marks: Default::default(),
@@ -86,20 +87,7 @@ impl Controller {
         }
         self.analysis_pending = snapshot.analysis_pending;
         if !std::sync::Arc::ptr_eq(&self.analysis_marks, &snapshot.library_analysis) {
-            let rows: Vec<_> = snapshot
-                .library_analysis
-                .iter()
-                .map(|(id, status)| crate::AnalysisRow {
-                    id: id.to_string().into(),
-                    status: match status {
-                        Status::Queued => 1,
-                        Status::Running => 2,
-                        Status::Complete => 3,
-                        Status::Failed => 4,
-                    },
-                })
-                .collect();
-            window.set_analysis_states(ModelRc::new(VecModel::from(rows)));
+            window.set_analysis_states(Marks::project(&snapshot.library_analysis));
             self.analysis_marks = snapshot.library_analysis.clone();
         }
         let complete = self
@@ -112,14 +100,15 @@ impl Controller {
             .values()
             .filter(|status| **status == Status::Failed)
             .count();
-        window.set_analysis_busy(snapshot.analysis_pending > 0);
-        window.set_analysis_summary(
-            format!(
-                "{complete} analyzed · {failed} failed · {} pending",
-                snapshot.analysis_pending
-            )
-            .into(),
-        );
+        window.set_analysis_pending(snapshot.analysis_pending as i32);
+        let summary = if failed > 0 {
+            format!("{complete} done · {failed} failed")
+        } else if complete > 0 {
+            format!("{complete} analyzed")
+        } else {
+            String::new()
+        };
+        window.set_analysis_summary(summary.into());
     }
 
     /// Returns the last accepted command revision so auxiliary views can reject pre-request snapshots.
@@ -237,28 +226,6 @@ impl Controller {
         }
     }
 
-    /// Opens at most one owned helper process; cancellation preserves playback.
-    fn pick(&mut self, window: &PlayerWindow, append: bool) {
-        if self.preset_picker.is_some()
-            || self.picker.is_some()
-            || self.imports.reserved()
-            || self.close_started.is_some()
-            || self.restoring()
-        {
-            return;
-        }
-        match Picker::start(append) {
-            Ok(picker) => {
-                self.picker = Some(picker);
-                window.set_picking(true);
-            }
-            Err(message) => {
-                self.local_error = Some(message.into());
-                window.set_error_message(message.into());
-            }
-        }
-    }
-
     /// Cancels the chooser; refresh drains accepted commands before final save and cleanup.
     pub fn close(&mut self) {
         if matches!(
@@ -271,12 +238,13 @@ impl Controller {
         if self.close_started.is_none() {
             self.close_started = Some(Instant::now());
             self.spectrum.stop();
-            self.picker = None;
+            if let Some(picker) = &self.picker {
+                picker.window.invoke_cancel();
+            }
             self.preset_picker = None;
             self.preset_export = None;
             self.preset_draft = None;
             self.dropped = None;
-            self.browser.cancel();
             self.imports.close();
         }
     }
@@ -302,7 +270,8 @@ impl Controller {
 
         if let Some(started) = self.close_started {
             window.set_drop_menu(false);
-            let imports_finished = self.imports.close() && self.browser.finished();
+            self.poll_picker(window);
+            let imports_finished = self.imports.close() && self.picker.is_none();
             if self.restoring() || snapshot.revision < self.expected_revision {
                 window.set_error_message("Finishing session changes…".into());
                 return;
@@ -347,28 +316,16 @@ impl Controller {
         self.poll_picker(window);
         if !self.restoring() && self.picker.is_none() && snapshot.revision >= self.expected_revision
         {
-            self.poll_browser(window);
             self.poll_import(window);
         }
         let snapshot = self.session.snapshot();
         if snapshot.revision < self.expected_revision {
             return;
         }
+        self.offer_reconnect(window, &snapshot);
         self.generation = snapshot.generation;
         if snapshot.queue_revision != self.queue_revision {
-            let rows: Vec<_> = snapshot
-                .tracks
-                .iter()
-                .enumerate()
-                .map(|(index, track)| TrackRow {
-                    id: track.id.to_string().into(),
-                    title: track.title.as_str().into(),
-                    search_text: track.search_text.as_str().into(),
-                    duration: crate::library_duration::track(track.duration_seconds).into(),
-                    number: (index + 1).to_string().into(),
-                })
-                .collect();
-            window.set_tracks(ModelRc::new(VecModel::from(rows)));
+            window.set_tracks(Tracks::all(&snapshot.tracks));
             window.set_library_duration(crate::library_duration::total(&snapshot.tracks).into());
             self.queue_revision = snapshot.queue_revision;
         }
@@ -396,6 +353,9 @@ impl Controller {
                 .is_some(),
         );
         show_snapshot(window, &snapshot);
+        if snapshot.reconnect.is_some() && self.picker.is_some() {
+            window.set_state_label("Reconnecting to network audio…".into());
+        }
         self.spectrum.observe(window, &snapshot);
         let error = self.local_error.as_ref().or(snapshot.error.as_ref());
         window.set_error_message(error.map(String::as_str).unwrap_or("").into());
@@ -460,7 +420,7 @@ impl Controller {
             self.choose_drop(window, 0);
         } else {
             window.set_drop_menu(true);
-            window.set_import_status("Add dropped music or replace the library?".into());
+            window.set_import_status("Add music or replace the library?".into());
         }
     }
 
@@ -491,33 +451,6 @@ impl Controller {
             },
         };
         self.submit(window, command);
-    }
-
-    /// Completes one picker result; no cancellation or error replaces a playing track.
-    fn poll_picker(&mut self, window: &PlayerWindow) {
-        let Some(picker) = self.picker.as_mut() else {
-            return;
-        };
-        let append = picker.append;
-        match picker.poll() {
-            Ok(None) => return,
-            Ok(Some(mut paths)) => {
-                paths.retain(|path| resolibre_audio::media_formats::is_candidate(path));
-                if !paths.is_empty() {
-                    let command = if append {
-                        Command::Add(paths)
-                    } else {
-                        Command::Open(paths)
-                    };
-                    self.submit(window, command);
-                }
-            }
-            Err(message) => {
-                self.local_error = Some(message.into());
-            }
-        }
-        self.picker = None;
-        window.set_picking(false);
     }
 }
 
@@ -671,7 +604,6 @@ fn transport(
 /// Wires controls once; changing lower panels never reconstructs the session.
 pub fn connect(window: &PlayerWindow, controller: &Rc<RefCell<Controller>>) {
     {
-        browser::connect(window, controller);
         window.set_network_available(true);
         let owner = Rc::downgrade(controller);
         let weak = window.as_weak();
@@ -736,6 +668,25 @@ pub fn connect(window: &PlayerWindow, controller: &Rc<RefCell<Controller>>) {
     window.on_stop(transport(window, controller, || Command::Stop));
     window.on_analyze_all(transport(window, controller, || Command::AnalyzeAll));
     window.on_cancel_library_analysis(transport(window, controller, || Command::CancelAllAnalysis));
+    let weak = window.as_weak();
+    let controls = Rc::clone(controller);
+    window.on_edit_selection(move |selected, remove| {
+        use slint::Model;
+        let Some(window) = weak.upgrade() else { return };
+        let Ok(ids) = selected
+            .iter()
+            .map(|id| id.parse::<u64>())
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            return;
+        };
+        let command = if remove {
+            Command::RemoveTracks(ids)
+        } else {
+            Command::AnalyzeTracks(ids)
+        };
+        submit(&window, &controls, command);
+    });
     let weak = window.as_weak();
     let controls = Rc::clone(controller);
     window.on_analyze_track(move |id| {
@@ -1010,7 +961,7 @@ pub(crate) fn resize_for_equalizer(window: &PlayerWindow, timer: &slint::Timer, 
         let height = window.invoke_window_height_for_eq(window.get_eq_expanded());
         window
             .window()
-            .set_size(slint::LogicalSize::new(width.max(800.0), height));
+            .set_size(slint::LogicalSize::new(window.get_initial_width(), height));
         return;
     }
     let weak = window.as_weak();

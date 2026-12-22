@@ -6,7 +6,7 @@ use crate::original_audio::{self, SourceKey};
 use resolibre_core::analysis::{TrackAnalysis, TrackAnalyzer};
 use std::fs::File;
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     mpsc::{self, Receiver},
 };
@@ -30,15 +30,109 @@ pub enum AnalysisPhase {
 pub(crate) enum TrackInput {
     Retained(File, SourceKey),
     Path(std::path::PathBuf),
+    Network {
+        track: crate::network::NetworkTrack,
+        cover: bool,
+    },
 }
 
 type CompletedTrack = (TrackAnalysis, Option<[u8; 32]>);
+
+enum Prepared {
+    Hit(TrackAnalysis, [u8; 32]),
+    Opened {
+        file: File,
+        key: SourceKey,
+        facts: Option<Vec<u8>>,
+    },
+}
+
+impl TrackInput {
+    /// Off-track imports can use a validated file hint. Live playback and manual retries
+    /// retain the full audio identity check even when a hint exists.
+    fn prepare(
+        self,
+        config: Option<&crate::analysis_cache::CacheConfig>,
+        force: bool,
+        cancel: &AtomicBool,
+        metadata: &mpsc::SyncSender<crate::metadata::Details>,
+        network_key: &OnceLock<[u8; 32]>,
+    ) -> Result<Prepared, &'static str> {
+        match self {
+            Self::Retained(file, key) => Ok(Prepared::Opened {
+                file,
+                key,
+                facts: Some(key.metadata_key()),
+            }),
+            Self::Path(path) => {
+                let file = crate::platform::open_media(&path, false).map_err(|_| UNAVAILABLE)?;
+                let key = SourceKey::read(&file, u32::MAX).map_err(|_| UNAVAILABLE)?;
+                let facts = key.metadata_key();
+                if !force
+                    && let Some((report, digest)) = config.and_then(|cache| cache.report(&facts))
+                {
+                    if !crate::analysis_cache::unchanged(&file, key, cancel) {
+                        return Err(UNAVAILABLE);
+                    }
+                    return Ok(Prepared::Hit(report, digest));
+                }
+                Ok(Prepared::Opened {
+                    file,
+                    key,
+                    facts: Some(facts),
+                })
+            }
+            Self::Network { track, cover } => {
+                let need_key = config.is_some() || track.has_open_facts();
+                let source = crate::network::Source::start(track).map_err(|_| UNAVAILABLE)?;
+                let facts = source
+                    .prepare_index(cancel, need_key)
+                    .map_err(|_| UNAVAILABLE)?;
+                if let Some(key) = facts {
+                    let _ = network_key.set(key);
+                }
+                if !force
+                    && !cover
+                    && let (Some(cache), Some(facts)) = (config, facts)
+                    && let Some((report, digest)) = cache.report(&facts)
+                {
+                    source.verify_hit(cancel).map_err(|_| UNAVAILABLE)?;
+                    if let Some(labels) = cache.labels(&facts) {
+                        let _ = metadata.try_send(labels);
+                    }
+                    return Ok(Prepared::Hit(report, digest));
+                }
+
+                let file = source.analysis_file(cancel).map_err(|_| UNAVAILABLE)?;
+                let key = SourceKey::read(&file, u32::MAX).map_err(|_| UNAVAILABLE)?;
+                if let Ok(details) =
+                    crate::metadata::probe_file(&file, cover, cancel, std::time::Instant::now())
+                {
+                    if let (Some(cache), Some(facts)) = (config, facts)
+                        && !cancel.load(Ordering::Acquire)
+                    {
+                        cache.save_labels(&facts, &details);
+                    }
+                    let _ = metadata.try_send(details);
+                }
+                // Never index the ephemeral copy's inode or timestamps.
+                Ok(Prepared::Opened {
+                    file,
+                    key,
+                    facts: facts.map(Vec::from),
+                })
+            }
+        }
+    }
+}
 
 pub(crate) struct TrackJob {
     cancel: Arc<AtomicBool>,
     progress: Arc<AtomicU64>,
     phase: Arc<AtomicUsize>,
     digest: Option<[u8; 32]>,
+    network_key: Arc<OnceLock<[u8; 32]>>,
+    metadata: Receiver<crate::metadata::Details>,
     preview_receiver: Receiver<Arc<TrackAnalysis>>,
     preview: Option<Arc<TrackAnalysis>>,
     thread: Option<JoinHandle<Result<CompletedTrack, &'static str>>>,
@@ -63,21 +157,20 @@ impl TrackJob {
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU64::new(0));
         let phase = Arc::new(AtomicUsize::new(0));
+        let network_key = Arc::new(OnceLock::new());
+        let worker_key = Arc::clone(&network_key);
         let worker_phase = Arc::clone(&phase);
         let worker_cancel = Arc::clone(&cancel);
         let worker_progress = Arc::clone(&progress);
+        let (metadata_sender, metadata) = mpsc::sync_channel(1);
         let (preview_sender, preview_receiver) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("resolibre-analysis".into())
             .spawn(move || {
-                let (file, key) = match input {
-                    TrackInput::Retained(file, key) => (file, key),
-                    TrackInput::Path(path) => {
-                        let file =
-                            crate::platform::open_media(&path, false).map_err(|_| UNAVAILABLE)?;
-                        let key = SourceKey::read(&file, u32::MAX).map_err(|_| UNAVAILABLE)?;
-                        (file, key)
-                    }
+                let prepared = input.prepare(cache_config.as_deref(), force, &worker_cancel, &metadata_sender, &worker_key)?;
+                let (file, key, facts) = match prepared {
+                    Prepared::Hit(report, digest) => return Ok((report, Some(digest))),
+                    Prepared::Opened { file, key, facts } => (file, key, facts),
                 };
                 let retained = file.try_clone().map_err(|_| UNAVAILABLE)?;
                 let mut cached = crate::analysis_cache::CachedInput::open(
@@ -86,11 +179,11 @@ impl TrackJob {
                     key,
                     &worker_cancel,
                 );
-                if let Some(cached) = &mut cached
+                if let (Some(facts), Some(cached)) = (&facts, &mut cached)
                     && crate::analysis_cache::unchanged(&file, key, &worker_cancel)
                     && cached
                         .database
-                        .save_track_source(&key.metadata_key(), &cached.identity)
+                        .save_track_source(facts, &cached.identity)
                         .is_err()
                     && let Some(config) = &cache_config
                 {
@@ -201,10 +294,17 @@ impl TrackJob {
             progress,
             phase,
             digest: None,
+            network_key,
+            metadata,
             preview_receiver,
             preview: None,
             thread: Some(thread),
         })
+    }
+
+    /// Deliver tags and timing before the expensive spectrum and tempo pass finishes.
+    pub(crate) fn take_metadata(&self) -> Option<crate::metadata::Details> {
+        self.metadata.try_recv().ok()
     }
 
     /// Receives at most one complete spectral/tempo preview without waiting on the detector or transport.
@@ -218,6 +318,11 @@ impl TrackJob {
     /// Returns only a completed worker's validated original-audio key for historical report inspection.
     pub(crate) fn digest(&self) -> Option<[u8; 32]> {
         self.digest
+    }
+
+    /// Identifies the remote original even when analysis used a temporary local file.
+    pub(crate) fn network_key(&self) -> Option<[u8; 32]> {
+        self.network_key.get().copied()
     }
 
     /// Signals cancellation without joining on the playback/control thread.

@@ -145,12 +145,12 @@ fn filtered_row_gestures_use_full_queue_identities() {
         .next()
         .unwrap()
         .absolute_position();
-    let last = ElementHandle::find_by_accessible_label(&window, "3 ÉTÉ [Live]")
+    let last_row = ElementHandle::find_by_accessible_label(&window, "3 ÉTÉ [Live]")
         .next()
-        .unwrap()
-        .absolute_position();
+        .unwrap();
+    let last = last_row.absolute_position();
     let from = slint::LogicalPosition::new(first.x + 60.0, first.y + 15.0);
-    let to = slint::LogicalPosition::new(last.x + 60.0, last.y + 30.0);
+    let to = slint::LogicalPosition::new(last.x + 60.0, last.y + last_row.size().height * 0.8);
     pointer(&window, from, "down");
     pointer(&window, to, "move");
     pointer(&window, to, "up");
@@ -187,4 +187,86 @@ fn filtered_row_gestures_use_full_queue_identities() {
         });
     assert!(!window.get_search_open());
     assert_eq!(window.get_search_query(), "");
+}
+
+/// A full Library still locates and searches its last occurrence without formatting preceding rows.
+#[test]
+fn full_library_preserves_occurrences_and_badges() {
+    use resolibre_audio::session::{LibraryAnalysisStatus, TrackLabel};
+    use resolibre_core::queue::MAX_QUEUE_ITEMS;
+    use std::sync::Arc;
+    let labels: Arc<[_]> = (1..=MAX_QUEUE_ITEMS)
+        .map(|number| TrackLabel {
+            id: number as u64,
+            title: format!("Track {number}"),
+            search_text: format!("album {number}"),
+            duration_seconds: Some(65),
+        })
+        .collect();
+    let all = rows::Tracks::all(&labels);
+    assert_eq!(all.row_count(), 50_000);
+    assert!(all.row_data(50_000).is_none());
+    let last = filter_tracks(all, "album 50000".into());
+    assert_eq!(last.row_count(), 1);
+    let row = last.row_data(0).unwrap();
+    assert_eq!(row.number, "50000");
+    assert_eq!(row.duration, "01:05");
+    let marks = rows::Marks::project(&[(50_000, LibraryAnalysisStatus::Complete)].into());
+    let indexed = marks.as_any().downcast_ref::<rows::Marks>().unwrap();
+    assert_eq!(indexed.status(50_000), 3);
+    assert_eq!(indexed.status(49_999), 0);
+}
+
+/// Ctrl toggles occurrences, Shift follows filtered order, and hidden rows cannot stay selected.
+#[test]
+fn multi_select_uses_visible_occurrences_and_stable_anchor() {
+    use slint::platform::{Key, WindowEvent};
+    i_slint_backend_testing::init_no_event_loop();
+    let window = crate::playlist_window::new_window().unwrap();
+    window.set_tracks(tracks());
+    window.show().unwrap();
+    let select = |name: &str, modifier: Option<Key>| {
+        let row = ElementHandle::find_by_accessible_label(&window, name)
+            .next()
+            .unwrap();
+        let pos = row.absolute_position();
+        let point = slint::LogicalPosition::new(pos.x + 64., pos.y + 12.);
+        if let Some(key) = modifier {
+            window
+                .window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        }
+        pointer(&window, point, "down");
+        pointer(&window, point, "up");
+        if let Some(key) = modifier {
+            window
+                .window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        }
+    };
+    select("1 Same", None);
+    select("3 ÉTÉ [Live]", Some(Key::Control));
+    assert_eq!(window.get_selected_ids().row_count(), 2);
+    select("3 ÉTÉ [Live]", Some(Key::Control));
+    assert_eq!(window.get_selected_ids().row_count(), 1);
+    select("1 Same", None);
+    select("3 ÉTÉ [Live]", Some(Key::Shift));
+    assert_eq!(window.get_selected_ids().row_count(), 3);
+    window.set_search_query("night".into());
+    slint::platform::update_timers_and_animations();
+    assert_eq!(window.get_selected_ids().row_count(), 2);
+    assert!(!window.invoke_contains_id(window.get_selected_ids(), "9007199254740994".into()));
+    select("1 Same", None);
+    select("3 ÉTÉ [Live]", Some(Key::Shift));
+    assert_eq!(window.get_selected_ids().row_count(), 2);
+    let deleted = Rc::new(RefCell::new(Vec::new()));
+    let record = deleted.clone();
+    window.on_remove_track(move |id| record.borrow_mut().push(id));
+    crate::ui_tests::send_key(&window, Key::Delete);
+    assert_eq!(deleted.borrow().len(), 1);
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let record = observed.clone();
+    window.on_analyze_track(move |id| record.borrow_mut().push(id));
+    click(&window, "Analyze selected");
+    assert_eq!(observed.borrow().len(), 1);
 }

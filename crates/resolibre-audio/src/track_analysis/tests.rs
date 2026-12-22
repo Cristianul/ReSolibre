@@ -653,7 +653,15 @@ fn persistent_cache_song_length_timing() {
     let cache = directory.join("cache");
     source_wav(&source, 240);
     encode(&source, &compressed, &["-c:a", "flac"]);
-    let (_, decoded, cold) = analyze_cached(&compressed, &cache);
+    let (report, decoded, cold) = analyze_cached(&compressed, &cache);
+    println!(
+        "Full report bytes={}, tempo bytes={}, SQLite bytes={}",
+        serde_json::to_vec(&report).unwrap().len(),
+        serde_json::to_vec(&report.tempo).unwrap().len(),
+        std::fs::metadata(cache.join("analysis.sqlite3"))
+            .unwrap()
+            .len()
+    );
     assert_eq!(decoded, 240.0);
     let (_, decoded, warm) = analyze_cached(&compressed, &cache);
     assert_eq!(decoded, 0.0);
@@ -774,4 +782,32 @@ fn forced_analysis_replaces_cached_measurements() {
     );
     drop(database);
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+/// A path import skips hashing only while the same readable file and a valid full report exist.
+#[test]
+fn library_reimport_requires_unchanged_facts_and_respects_force() {
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("source.wav");
+    let cache = fixture.path().join("cache");
+    source_wav(&path, 4);
+    let (_, progress, _) = analyze_cached(&path, &cache);
+    assert_eq!(progress, 4.0);
+    let config = crate::analysis_cache::CacheConfig::new(cache);
+    let (sender, _receiver) = mpsc::sync_channel(1);
+    let prepare = |force| {
+        TrackInput::Path(path.clone()).prepare(
+            Some(&config),
+            force,
+            &AtomicBool::new(false),
+            &sender,
+            &OnceLock::new(),
+        )
+    };
+    assert!(matches!(prepare(false), Ok(Prepared::Hit(..))));
+    assert!(matches!(prepare(true), Ok(Prepared::Opened { .. })));
+    source_wav(&path, 5);
+    assert!(matches!(prepare(false), Ok(Prepared::Opened { .. })));
+    std::fs::remove_file(&path).unwrap();
+    assert!(prepare(false).is_err());
 }

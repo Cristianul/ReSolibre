@@ -30,7 +30,7 @@ Back's yellow LED follows this policy: on only when Back can navigate to a prede
 
 Shuffle visits occurrence IDs once per automatic pass; duplicate source files
 remain separate entries. Previous follows actual selections, and Next first
-replays forward history. History retains at most 1024 visits.
+replays forward history. History retains up to 50,000 visits.
 Shuffle Previous never invents a predecessor at the retained beginning. Repeat
 All shuffles a full new pass, avoiding an immediate boundary repeat when possible.
 Explicit selection/history replay and Repeat One may intentionally revisit items.
@@ -62,7 +62,7 @@ restart/history, rapid presses, first track, pause and TRIM-relative timing. UI 
 
 ## Edge Cases
 
-Pending work is bounded by the 1024-occurrence queue. IDs are session-scoped and
+The 50,000-track queue bounds pending work. IDs are session-scoped and
 never path-derived; stale IDs cannot target replacement rows. Core accepts a seed
 for reproducible tests. The native worker supplies a fresh `RandomState` hash seed;
 the deterministic generator is for music ordering only, never cryptography.

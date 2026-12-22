@@ -4,6 +4,7 @@ mod analysis_window;
 mod artwork;
 mod equalizer;
 mod file_import;
+mod instance;
 mod interface_state;
 mod library_duration;
 mod library_search;
@@ -94,6 +95,11 @@ fn main() -> ExitCode {
 
 /// Builds one UI/session and keeps close responsive until owned native resources exit.
 fn run(use_x11: bool) -> Result<(), &'static str> {
+    let Some(instance) = instance::claim()? else {
+        return Ok(());
+    };
+    let activation = Rc::clone(&instance);
+
     if use_x11 {
         window_snap::select_x11()?;
     }
@@ -191,6 +197,7 @@ fn run(use_x11: bool) -> Result<(), &'static str> {
                     if window.get_closing() {
                         bridge.shutdown();
                     } else {
+                        activation.restore_if_requested(&window);
                         bridge.refresh(&window, &controller);
                     }
                 }

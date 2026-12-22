@@ -24,7 +24,11 @@ use std::thread::{self, JoinHandle};
 use crate::AudioOutput;
 
 const MAX_COMMANDS: usize = 32;
-pub const MAX_SELECTION_BYTES: usize = 1024 * 1024;
+pub const MAX_SELECTION_BYTES: usize = 32 * 1024 * 1024;
+pub const TRACK_LIMIT: &str = "Library limit: 50,000 tracks. Choose a smaller folder.";
+pub const PATH_LIMIT: &str = "Combined paths exceed 32 MiB. Choose a smaller folder.";
+pub const MAX_SCAN_ENTRIES: usize = 200_000;
+pub const MAX_SCAN_BYTES: usize = 64 * 1024 * 1024;
 
 /// UI-visible occurrence information; never exposes the original source path.
 #[derive(Clone, Debug)]
@@ -76,6 +80,8 @@ pub struct AudibleNext {
 pub struct Snapshot {
     /// Network transport, with a current index only for imported tracks.
     pub network: bool,
+    /// Pending play request awaiting a scoped reconnect, identified by revision and occurrence.
+    pub reconnect: Option<(u64, u64)>,
     pub saved: SavedSession,
     pub edges: PlaybackEdges,
     pub mix_enabled: bool,
@@ -129,11 +135,26 @@ pub struct Snapshot {
     pub previous_navigates: bool,
 }
 
+impl Snapshot {
+    /// Identifies the timeline shown to system controls. Zero belongs to the outgoing
+    /// network stream only, so delayed seeks cannot adopt an incoming MIX occurrence.
+    pub fn media_track_id(&self) -> Option<u64> {
+        if let Some(next) = self.audible_next.filter(|_| self.display_next) {
+            return self.tracks.get(next.index).map(|track| track.id);
+        }
+        if self.network {
+            return Some(0);
+        }
+        self.tracks.get(self.current?).map(|track| track.id)
+    }
+}
+
 impl Default for Snapshot {
     /// Describes a fresh, silent session without a selected track.
     fn default() -> Self {
         Self {
             network: false,
+            reconnect: None,
             saved: SavedSession::default(),
             edges: PlaybackEdges::default(),
             mix_enabled: false,
@@ -193,11 +214,18 @@ pub enum Command {
         replace: bool,
     },
     Reconnect(crate::network::Directory),
+    ResumeNetwork {
+        request: (u64, u64),
+        folder: crate::network::Directory,
+    },
     Restore(SavedSession),
     Open(Vec<PathBuf>),
     Add(Vec<PathBuf>),
+    ImportFolder(Vec<PathBuf>),
     Replace(Vec<PathBuf>),
     Queue(QueueAction),
+    RemoveTracks(Vec<u64>),
+    AnalyzeTracks(Vec<u64>),
     Analyze {
         generation: u64,
     },
@@ -311,13 +339,22 @@ impl Session {
     /// Submits without native I/O. Stop clears pending work and always has capacity.
     /// Rejected batches/queue floods leave the previous session intent unchanged.
     pub fn submit(&self, command: Command) -> Result<u64, &'static str> {
+        if let Command::RemoveTracks(ids) | Command::AnalyzeTracks(ids) = &command
+            && (ids.is_empty() || ids.len() > resolibre_core::queue::MAX_QUEUE_ITEMS)
+        {
+            return Err(TRACK_LIMIT);
+        }
         if let Command::Restore(saved) = &command {
             saved.validate()?;
         }
         if let Command::Equalizer(action) = &command {
             action.validate()?;
         }
-        if let Command::Open(paths) | Command::Add(paths) | Command::Replace(paths) = &command {
+        if let Command::Open(paths)
+        | Command::Add(paths)
+        | Command::ImportFolder(paths)
+        | Command::Replace(paths) = &command
+        {
             validate_selection(paths)?;
         }
         if let Command::Seek { seconds, .. } = &command
@@ -453,8 +490,11 @@ impl Drop for Session {
 
 /// Validates the complete selection before retaining paths or submitting native work.
 pub fn validate_selection(paths: &[PathBuf]) -> Result<(), &'static str> {
-    if paths.is_empty() || paths.len() > MAX_QUEUE_ITEMS {
-        return Err("Select 1 to 1024 files");
+    if paths.is_empty() {
+        return Err("Select at least one track");
+    }
+    if paths.len() > MAX_QUEUE_ITEMS {
+        return Err(TRACK_LIMIT);
     }
     let mut bytes = 0_usize;
     for path in paths {
@@ -465,7 +505,7 @@ pub fn validate_selection(paths: &[PathBuf]) -> Result<(), &'static str> {
         bytes = bytes.saturating_add(length);
     }
     if bytes > MAX_SELECTION_BYTES {
-        return Err("File selection is too large");
+        return Err(PATH_LIMIT);
     }
     Ok(())
 }
@@ -496,10 +536,12 @@ impl Command {
             self,
             Self::Open(_)
                 | Self::Add(_)
+                | Self::ImportFolder(_)
                 | Self::Replace(_)
                 | Self::OpenNetwork(_)
                 | Self::ImportNetwork { .. }
                 | Self::Reconnect(_)
+                | Self::ResumeNetwork { .. }
         )
     }
 }

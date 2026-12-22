@@ -365,7 +365,7 @@ fn persistent_metadata_reuses_unchanged_files_and_rejects_replacements() {
         finish(Job::start_cached(path.clone(), false, Some(config.clone())).unwrap()).unwrap();
     assert!(first.duration_seconds.is_some());
     let key = SourceKey::read(&std::fs::File::open(&path).unwrap(), 0).unwrap();
-    let mut database = config.metadata_database().unwrap();
+    let mut database = config.database().unwrap();
     let record = resolibre_storage::metadata::Metadata {
         title: Some("Stored label".into()),
         search_text: "stored label".into(),

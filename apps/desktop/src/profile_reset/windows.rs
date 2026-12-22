@@ -1,6 +1,6 @@
 //! Windows reset retains directory and file handles before marking allowlisted files for deletion.
 
-use super::{INVALID, transaction_file};
+use super::{INVALID, Scope, transaction_file};
 use crate::profile_files;
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
@@ -32,14 +32,16 @@ fn pin_directories(path: &Path) -> Result<Vec<File>, &'static str> {
 }
 
 /// Deletes only validated application files by handle after checking the entire bounded profile.
-pub fn clear(path: &Path) -> Result<(), &'static str> {
+pub fn clear(path: &Path, scope: Scope) -> Result<(), &'static str> {
     if !path.is_absolute() {
         return Err(INVALID);
     }
     let mut directories = pin_directories(path)?;
     let mut files = Vec::new();
-    collect(path, "root", &mut files)?;
-    for name in ["analysis", "eq-presets"] {
+    if scope == Scope::Profile {
+        collect(path, "root", &mut files)?;
+    }
+    for &name in scope.folders() {
         let child = path.join(name);
         match child.symlink_metadata() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -48,6 +50,9 @@ pub fn clear(path: &Path) -> Result<(), &'static str> {
         }
         directories.extend(pin_directories(&child)?);
         collect(&child, name, &mut files)?;
+    }
+    if scope == Scope::Profile {
+        crate::picker::music::history::clear_secret(path)?;
     }
     for file in files {
         let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -87,7 +92,10 @@ fn collect(directory: &Path, kind: &str, files: &mut Vec<File>) -> Result<(), &'
             continue;
         }
         let known = match kind {
-            "root" => matches!(name, "session-v1.bin" | "equalizer-v1.txt"),
+            "root" => matches!(
+                name,
+                "session-v1.bin" | "equalizer-v1.txt" | crate::picker::music::history::FILE
+            ),
             "analysis" => matches!(
                 name,
                 "analysis.sqlite3"

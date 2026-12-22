@@ -19,11 +19,12 @@ TEMPO matched rates without verified phase, SYNC measured
 clock alignment within 30 ms (a confirmed non-unity ratio displays `1:2`, `1:3`,
 `2:3` or its inverse), and a dash an unavailable transition. Timing is approximate.
 
-Current BPM starts asynchronously from a bounded 64-second excerpt.
-Only MIX analyzes the next occurrence in the queue's shuffle/repeat order. Current rhythm (excerpt then full timeline, even with MIX off)
-precedes next-track work and requested plots. No spectrogram is constructed.
-One cancellable worker, two-recording cache and ten-second job deadline remain. Disabling MIX cancels lookahead work; current BPM remains available.
-File/stream identity is rechecked against the retained source.
+MIX follows queue shuffle/repeat. Local rhythm uses one worker, a 10 s deadline
+and two cached recordings. The current 64 s excerpt and full timeline precede
+lookahead and plots. MIX-off keeps current BPM. Check file and stream before overlap.
+[Network](network-playback.md) imports use completed analysis matching the live
+SMB/SFTP file and account. Missing evidence and FTP(S) use ordinary crossfade.
+Local and remote players can overlap. Preview has no queue target.
 
 Overlap targets 10% of the shorter track (24 seconds for four-minute songs).
 Short clips use a four-second floor capped at one quarter of either duration.
@@ -95,7 +96,7 @@ Seeking this bar adopts incoming; Previous returns focus to outgoing. Stale seek
 cannot affect later tracks. Other navigation and queue edits cancel MIX.
 MIX-off restores speed/gain/edges over 150 ms, including the outgoing approach.
 Next-source failure preserves playback, logging one redacted stage/error warning.
-Handover advances the queue once and adopts the running stream without replaying its intro. No scripts, external references, system-mix capture or new decoder are introduced.
+Handover advances once and keeps the running stream. No scripts or external references.
 
 ## Key Files
 
@@ -110,6 +111,7 @@ Handover advances the queue once and adopts the running stream without replaying
 
 ## Tests
 
+SMB labs cover tempo, mixed sources, stale seeks and missing files.
 Checks cover bounds, missing attacks, invalid clocks, startup latency/drift, gains,
 variable BPM, shared midpoint and six-second return. Session checks cover gated lookahead, changed sources, natural EOF with
 TRIM/shuffle, pause/handover and preserved originals. UI checks dispatch the shared

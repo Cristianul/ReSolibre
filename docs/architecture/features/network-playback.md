@@ -2,7 +2,7 @@
 
 ## Read When
 
-Use the `network-playback` profile for Linux and Windows SMB, FTP and FTPS.
+Use the `network-playback` profile for Linux and Windows SMB, SFTP, FTP and FTPS.
 
 ## Do Not Read For
 
@@ -10,38 +10,43 @@ Use the `network-playback` profile for Linux and Windows SMB, FTP and FTPS.
 
 ## Current Behavior
 
-Use **Library → Network…** beside Open in the bottom bar. Enter a share or
-folder and press Browse. Double-click or select and press Open to enter a folder
-or preview a file. Up stops at the share or FTP root. Drag a row into the queue
-below, select Add, or choose Import folder to include subfolders. An empty
-Library adds directly. Otherwise choose Add, Replace or cancel. Replace stops
-playback. Neither action downloads music. The player menu and Play file in
-Library also accept a full file address for temporary playback.
+**Open → Network** accepts host or host/share (IPv4 defaults to SMB).
+Connect lists shares or folders. Tab focuses password. Enter browses,
+Up returns, Find filters. Open imports selected tracks or the selected/current
+folder recursively, never a server. Open, Add and drag offer Add/Replace
+in nonempty Libraries. Play previews one file.
 
 | Example | Access |
 | --- | --- |
 | `smb://nas/music/Album/` | SMB2/3 guest with blank fields, or signed account login including `DOMAIN\user` |
 | `smb3://nas/music/song.wav` | Require an account and SMB3 encryption |
+| `sftp://server:22/music/` | Password login after SSH host verification |
 | `ftp://server:2121/music/` | Anonymous plaintext only |
 | `ftps://server/music/song.flac` | Explicit TLS on port 21 by default, verified certificate and protected data channel |
 
-Use literal spaces and Unicode with DNS or IPv4. Enter credentials separately.
-Ordinary signing does not require encryption. Use guest SMB and anonymous FTP
-only on trusted networks. FTP servers need passive binary reads, SIZE, REST
-for seeking and MLSD for browsing. No SFTP, implicit FTPS or share discovery.
+Use literal Unicode paths and DNS or IPv4. Guest SMB and FTP require trusted
+networks. FTP needs passive binary, SIZE, REST and MLSD. SFTP needs a verified
+OpenSSH `~/.ssh/known_hosts` key for that host and port before login.
 
-Imported addresses persist in the local [session](session-persistence.md).
-Accounts and passwords stay in memory. After restart browse the same folder
-and choose Reconnect to authorize matching descendants, then play. Restore
-never contacts the server. Current logins for other accounts are preserved.
-Queue navigation, pause, seek, EQ and volume use the same session. Temporary
-previews leave the queue intact and stop without advancing it. Imported tracks
-follow normal queue order. OS metadata is private during network playback.
-Local analysis, MIX, scan and edge processing do not read remote tracks.
+Private `network-v1.json` remembers one folder and account. Passwords use
+Secret Service or Windows Credential Manager per profile, protocol, authority
+and account. Edits clear drafts. Forget clears both stores.
+[Restore](session-persistence.md) stays offline. Play retries a matching
+folder login once, prompting on missing credentials or failure. Stop invalidates
+late retries. Imports reconnect offline descendants. System media hides tags/art.
+[MIX](dj-mix.md) opens a separate stream per connected queue entry.
+Previews bypass MIX. Hold-scan and TRIM/FADE stay local.
+
+Import and Reconnect check [cache](analysis-cache.md) after login and file access.
+Keys use account, address, size and timestamps, plus SMB file ID or SSH host key.
+FTP needs MDTM and verifies RETR. Missing stamps bypass fast reuse.
+[Headers](../../../crates/resolibre-audio/src/metadata/network.rs) use 4 MiB/8 s.
+[Analysis](library-analysis.md) misses use one temporary copy (512 MiB/120 s).
+Cancel stops both. Playback streams independently.
 
 ## Key Files
 
-- [Drawer](../../../apps/desktop/ui/components/network-browser.slint) and [controller](../../../apps/desktop/src/presentation/browser.rs) share the local drop decision.
+- [Explorer](../../../apps/desktop/src/picker/music.rs), [login](../../../apps/desktop/src/picker/music/history.rs) and [form](../../../apps/desktop/ui/music-picker.slint).
 - [Session](../../../crates/resolibre-audio/src/session/worker.rs) binds logins to occurrence IDs.
 - [Browser](../../../crates/resolibre-audio/src/network/browse.rs) validates listing data and scopes credentials.
 - [Adapter](../../../crates/resolibre-audio/src/network/mod.rs), [reader](../../../crates/resolibre-audio/src/network/reader.py) and [Windows pipes](../../../crates/resolibre-audio/src/network/windows.rs) own bounded I/O.
@@ -54,16 +59,14 @@ Local analysis, MIX, scan and edge processing do not read remote tracks.
 
 ## Edge Cases
 
-One browser job beside playback. Cancel discards stale results. A listing
-has 12 seconds and recursive expansion 45 seconds. Limits are depth 32,
-16,384 entries, 8 MiB cumulative relative paths and 1,024 selected files
-or 1 MiB of addresses. Failure never replaces a queue. Links reported as
-such, special files and unsupported names are skipped. Do not rely on FTP
+List in 12 s. Scan in pages of ≤128 names (20 s/page, 10 min total).
+Limit depth to 32, entries to 200,000 and relative paths to 64 MiB.
+Stop scan or failure leaves Library intact (50,000 tracks, 32 MiB of paths).
+Skip reported links, special files and unsupported names. Do not rely on FTP
 to report server-side links. Reject embedded login, traversal and escapes.
 
-Playback uses one outstanding absolute read up to 64 KiB with six-second
-open and response deadlines. Only a known end offset yields EOF. Stop
-interrupts the reader independently of stalled server work.
+One 64 KiB read at a time. Open and reply deadlines are six seconds. Only
+a known end offset yields EOF. Stop interrupts even a stalled reader.
 
 ## Related Docs
 

@@ -30,7 +30,7 @@ impl Drop for Job {
 pub(super) enum ResetState {
     #[default]
     None,
-    Requested,
+    Requested(profile_reset::Scope),
     Working(Job),
     Failed,
     Done,
@@ -39,7 +39,7 @@ pub(super) enum ResetState {
 impl ResetState {
     /// Reports a confirmed reset waiting for playback and storage to stop.
     pub fn requested(&self) -> bool {
-        matches!(self, Self::Requested)
+        matches!(self, Self::Requested(_))
     }
 }
 
@@ -49,7 +49,15 @@ impl Controller {
         if self.close_started.is_some() || self.restoring() {
             return;
         }
-        self.reset = ResetState::Requested;
+        if !window.get_reset_confirm() {
+            return;
+        }
+        let scope = if window.get_cache_only() {
+            profile_reset::Scope::Cache
+        } else {
+            profile_reset::Scope::Profile
+        };
+        self.reset = ResetState::Requested(scope);
         window.set_reset_confirm(false);
         window.set_closing(true);
         self.close();
@@ -57,6 +65,9 @@ impl Controller {
 
     /// Starts deletion only after audio, imports, presets and session writes have finished.
     pub(super) fn start_reset(&mut self, window: &PlayerWindow) {
+        let ResetState::Requested(scope) = self.reset else {
+            return;
+        };
         let result = self
             .storage
             .as_ref()
@@ -67,7 +78,7 @@ impl Controller {
                     .name("profile-reset".into())
                     .spawn(move || {
                         activity.make_exclusive()?;
-                        profile_reset::clear(&directory)
+                        profile_reset::clear(&directory, scope)
                     })
                     .map_err(|_| "Cannot start profile reset")
             });
@@ -80,12 +91,17 @@ impl Controller {
     /// Keeps the UI responsive during deletion; a failed reset never silently resumes old autosaves.
     pub(super) fn poll_reset(&mut self, window: &PlayerWindow) -> bool {
         match &self.reset {
-            ResetState::None | ResetState::Requested => return false,
+            ResetState::None | ResetState::Requested(_) => return false,
             ResetState::Failed | ResetState::Done => return true,
             ResetState::Working(job)
                 if job.0.as_ref().is_some_and(|thread| !thread.is_finished()) =>
             {
-                window.set_error_message("Resetting application data…".into());
+                let message = if window.get_cache_only() {
+                    "Clearing music cache…"
+                } else {
+                    "Resetting application data…"
+                };
+                window.set_error_message(message.into());
                 return true;
             }
             ResetState::Working(_) => {}

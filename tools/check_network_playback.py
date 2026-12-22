@@ -7,6 +7,7 @@ import argparse
 import json
 import logging
 import os
+import runpy
 from pathlib import Path
 import secrets
 import socket
@@ -116,6 +117,20 @@ def fixture(directory):
     shutil.copyfile(directory / "long.wav", album / "Disc/First.wav")
     shutil.copyfile(directory / "long.flac", album / "Second.flac")
     (album / "skip.txt").touch()
+    index = directory / "Index"
+    index.mkdir()
+    (index / "Bad.wav").write_bytes(b"not audio")
+    mix = directory / "Mix"
+    mix.mkdir()
+    # Independent 120 and 125 BPM pulse trains exercise tempo changes across a handover.
+    for period, path in [(0.5, index / "Pulse.flac"), (0.48, mix / "Second.flac")]:
+        pulse = f"0.1+0.4*exp(-100*mod(t+0.25,{period}))"
+        signal = f"sin(2*PI*1000*t)*({pulse})+0.1*sin(2*PI*15000*t)"
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                        f"aevalsrc='{signal}':s=44100:d=12", "-metadata", "artist=Loopback",
+                        "-metadata", "title=Heartbeat", "-metadata", "album=Test album",
+                        "-sample_fmt", "s16", path], check=True, timeout=15)
+    shutil.copyfile(index / "Pulse.flac", mix / "First.flac")
     for item in directory.rglob("*"):
         if item.is_file():
             item.chmod(0o444)
@@ -133,8 +148,11 @@ def run(binary, directory, case, scheme, port, name, password="", certificate=No
     windows = Path(binary).suffix == ".exe"
     command = ["wine", binary] if windows else [binary]
     command.extend(["--ignored", "--exact", "network::tests::loopback", "--nocapture"])
+    timeout = 150 if case in ("large", "overflow") else 20
+    if case in ("mix", "mixed"):
+        timeout = 40
     result = subprocess.run(command,
-                            cwd=directory, env=env, input=json.dumps(request).encode(), timeout=20,
+                            cwd=directory, env=env, input=json.dumps(request).encode(), timeout=timeout,
                             capture_output=True, preexec_fn=None if windows else limit_child_files)
     log = result.stdout + result.stderr
     for private in [name, password, "listener", HOST, str(directory)]:
@@ -161,6 +179,7 @@ def verify_tls(binary, directory, music, password):
                    timeout=15, stderr=subprocess.DEVNULL)
     with ftp(music, cert, password) as port:
         run(binary, directory, "failure", "ftps", port, "clip.wav", password)
+        run(binary, directory, "index", "ftps", port, "Index", password, cert)
         run(binary, directory, "library", "ftps", port, "Album", password, cert)
         run(binary, directory, "capture", "ftps", port, "clip.flac", password, cert)
         run(binary, directory, "journey", "ftps", port, "long.wav", password, cert)
@@ -183,9 +202,40 @@ def desktop_journey(directory, port):
     require(result.returncode == 0 and b"1 passed" in result.stdout, "native network UI failed")
 
 
+def check_cache_scope():
+    """Exercise the embedded reader's key policy without contacting any server."""
+    directory = ROOT / "crates/resolibre-audio/src/network"
+    sftp = runpy.run_path(str(directory / "sftp.py"))
+    reader = runpy.run_path(str(directory / "reader.py"), init_globals={"Sftp": sftp["Sftp"]})
+    key = reader["cache_key"]
+    share = object.__new__(reader["Share"])
+    share.initial = (123, 456, [10, 1, 11, 1])
+    request = ["smb", "host", 445, "music/song.flac", "account", "temporary"]
+    original = key(share, request)
+    require(original != bytes(32), "missing SMB cache key")
+    for index, value in enumerate(["smb3", "other", 1445, "other/song.flac", "guest"]):
+        changed = request.copy()
+        changed[index] = value
+        require(key(share, changed) != original, "cache crosses sources or accounts")
+    request[-1] = "changed"
+    require(key(share, request) == original, "secret used for source identity")
+    for facts in [(124, 456, [10, 1, 11, 1]), (123, 457, [10, 1, 11, 1]), (123, 456, [10, 1, 12, 1])]:
+        share.initial = facts
+        require(key(share, request) != original, "stale SMB cache key")
+    share.initial = (123, 456, [0] * 4)
+    require(key(share, request) == bytes(32), "missing timestamp must bypass cache")
+    ssh = object.__new__(sftp["Sftp"])
+    ssh.size, ssh.modified, ssh.host_identity = 123, 456, "first"
+    request[0] = "sftp"
+    first = key(ssh, request)
+    ssh.host_identity = "second"
+    require(key(ssh, request) != first, "changed SSH host must invalidate the cache")
+
+
 def main():
     """Run isolated peer, decoder, cancellation, privacy and source preservation checks."""
     logging.disable(logging.CRITICAL)
+    check_cache_scope()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--desktop", action="store_true", help="also exercise an X11 test display")
     parser.add_argument("--wine-worker", type=Path, help="Windows audio test executable with staged runtime")
@@ -202,10 +252,14 @@ def main():
         music.mkdir(mode=0o700)
         fixture(music)
         write_tones(directory / "local.wav", 48000, 2)
+        shutil.copyfile(music / "Mix/First.flac", directory / "local.flac")
         before = {item.relative_to(music): snapshot(item) for item in music.rglob("*") if item.is_file()}
         if args.wine_worker:
             for scheme, peer in [("smb", share), ("ftp", ftp)]:
                 with peer(music) as port:
+                    run(binary, directory, "index", scheme, port, "Index")
+                    if scheme == "smb":
+                        run(binary, directory, "mix", scheme, port, "Mix")
                     run(binary, directory, "library", scheme, port, "Album")
                     run(binary, directory, "journey", scheme, port, "long.wav")
                     run(binary, directory, "failure", scheme, port, "missing.wav")
@@ -214,6 +268,9 @@ def main():
             return
         password = secrets.token_hex(16)
         with share(music, password) as port:
+            run(binary, directory, "index", "smb", port, "Index", password)
+            run(binary, directory, "mix", "smb", port, "Mix", password)
+            run(binary, directory, "mixed", "smb", port, "Mix", password)
             run(binary, directory, "library", "smb", port, "Album", password)
             for ext in ("wav", "flac"):
                 run(binary, directory, "capture", "smb", port, f"clip.{ext}", password)
@@ -239,6 +296,8 @@ def main():
         with share(music, modern=False) as port:
             run(binary, directory, "failure", "smb", port, "clip.wav")
         with ftp(music) as port:
+            run(binary, directory, "index", "ftp", port, "Index")
+            run(binary, directory, "mix", "ftp", port, "Mix")
             run(binary, directory, "library", "ftp", port, "Album")
             for ext in ("wav", "flac"):
                 run(binary, directory, "capture", "ftp", port, f"clip.{ext}")
@@ -249,7 +308,7 @@ def main():
             stalled.bind((HOST, 0))
             stalled.listen()
             for scheme in ("smb", "ftp"):
-                for case in ("cancel_list", "stall", "shutdown", "failure"):
+                for case in ("cancel_list", "cancel_index", "stall", "shutdown", "failure"):
                     run(binary, directory, case, scheme, stalled.getsockname()[1], "clip.wav")
         require(before == {item.relative_to(music): snapshot(item) for item in music.rglob("*") if item.is_file()}, "source mutation")
     print("PASS network playback, decoded markers, seek, failure recovery and preservation")

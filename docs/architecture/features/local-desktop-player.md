@@ -12,8 +12,8 @@ For EQ use [its feature](local-equalizer.md); catalog/SMB use the
 
 ## Current Behavior
 
-Linux/Windows x86_64: Slint 1.18.1/FemtoVG and libmpv. Open appends/plays the first addition;
-cancel preserves playback. Duplicates have distinct IDs.
+Linux/Windows x86_64: Slint 1.18.1/FemtoVG and libmpv. Open accepts local and network paths.
+Open appends folders and remote tracks or plays local files. Duplicates have distinct IDs.
 Navigation/EOF use [queue modes](queue-playback-order.md); [hold scans](transport-scan.md) run at 3×.
 Failures retain selection for retry/navigation. Stop releases the engine; Play
 restarts it. [Session settings persist](session-persistence.md) without autoplay.
@@ -68,9 +68,9 @@ output. [Evidence](../../testing/local-desktop-validation.md),
 
 ## Edge Cases
 
-Queue: 1024 occurrences / 1 MiB raw paths / 4096 bytes each; rejected batches
+Queue: 50,000 entries / 32 MiB paths / 4096 bytes each. Rejected batches
 preserve playback. Titles: 160 characters. Chooser frames use a private inherited
-socket, <=1 MiB plus framing, without shell/private path arguments or diagnostics.
+socket, ≤32 MiB plus framing on Linux, without shell/private path arguments or diagnostics.
 One helper: cancelled/reaped on close, ten-minute timeout; no remote listener.
 Linux re-executes `/proc/self/exe`; unlink/replacement is regression-tested.
 

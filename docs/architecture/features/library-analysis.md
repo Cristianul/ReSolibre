@@ -12,16 +12,17 @@ Use the `library-analysis` profile in `tools/check_docs.py`.
 
 ## Current Behavior
 
-The Library footer offers **Analyze all**, including entries hidden by search.
-It snapshots the current library (at most 1,024 occurrences), queues full original
+**Analyze all** includes hidden rows. **Analyze selected** prioritizes fresh
+checks of visible selected IDs. Both skip disconnected rows with a warning.
+It snapshots up to 50,000 entries and queues full original
 spectrogram/tempo analysis and shows completed, failed and pending counts. While
-work remains, the button becomes **Cancel analysis**. New additions are not silently
-included; removed entries are discarded. An individual failure does not stop the
+active, **Cancel** shows the pending count. Opening a folder (including mounts), [network imports](network-playback.md)
+and reconnects queue full analysis for added or reconnected tracks. Removed entries are discarded. An individual failure does not stop the
 batch. Right-click **Analyze** uses the same typed scheduler without selecting,
 seeking or playing the row. It works while playback is stopped or on another track.
 
-Analyze all revalidates audio hashes and skips decoding for valid full cached results,
-including after restart. Missing/corrupt results are computed. Individual Analyze
+Import and Analyze all reuse valid full reports after access and file-fact checks.
+Missing or corrupt reports trigger fresh work. Individual Analyze
 forces recomputation and replaces the stored result by audio hash. A full save atomically removes
 older prefix/whole rhythm rows; the session invalidates older in-memory rhythm for
 that occurrence. Failed/cancelled attempts preserve the previous valid cached result.
@@ -44,7 +45,7 @@ queued and finished states are static. Hidden/offscreen rows, minimized windows,
 disabled controls and reduced motion stop the animation. Accessible labels distinguish
 these states. Inconclusive BPM is a successful measurement, not a decoder failure.
 
-At startup and on import, an owned background worker progressively restores badges
+A worker restores badges for local rows without pending requests
 from valid full cached reports without starting playback or analysis. Unchanged file
 facts reuse a bounded content-identity index; older caches and changed/new files are
 hashed once without decoding. Every lookup rechecks read access and regular-file facts.

@@ -1,5 +1,6 @@
 //! Read-only tag and embedded-cover probing, isolated from playback and UI threads.
 
+mod network;
 mod process;
 #[cfg(all(test, unix))]
 mod tests;
@@ -39,6 +40,19 @@ pub(crate) struct Details {
     pub cover: Option<Arc<Cover>>,
 }
 
+impl From<resolibre_storage::metadata::Metadata> for Details {
+    /// Cached rows serve the Library. The current track still requests artwork and full tags.
+    fn from(record: resolibre_storage::metadata::Metadata) -> Self {
+        Self {
+            tags: MediaTags::default(),
+            title: record.title,
+            search_text: record.search_text,
+            duration_seconds: record.duration_seconds,
+            cover: None,
+        }
+    }
+}
+
 pub(crate) struct Job<T = Details> {
     cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<Result<T, ()>>>,
@@ -71,6 +85,16 @@ impl Job {
 }
 
 impl<T> Job<T> {
+    /// Signal cancellation without waiting for a network reader on the playback thread.
+    pub(crate) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+
+    /// A completed probe can still be superseded before the session polls its result.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+
     /// Returns a completed result once; callers never wait for decoding here.
     pub(crate) fn poll(&mut self) -> Option<Result<T, ()>> {
         if !self.thread.as_ref()?.is_finished() {
@@ -101,36 +125,39 @@ fn inspect_cached(
     // Linux O_NONBLOCK/O_NOFOLLOW: never wait on a FIFO or follow an imported symlink.
     let file = crate::platform::open_media(&path, false).map_err(|_| ())?;
     let key = SourceKey::read(&file, 0).map_err(|_| ())?;
-    let mut database = config.and_then(|config| config.metadata_database());
-    if !want_cover && let Some(database) = &database {
-        match database.metadata(&key.metadata_key()) {
-            Ok(Some(record)) => {
-                if !crate::analysis_cache::unchanged(&file, key, cancel) {
-                    return Err(());
-                }
-                return Ok(Details {
-                    tags: MediaTags::default(),
-                    title: record.title,
-                    search_text: record.search_text,
-                    duration_seconds: record.duration_seconds,
-                    cover: None,
-                });
-            }
-            Ok(None) => {}
-            Err(_) => {
-                if let Some(config) = config {
-                    config.warn();
-                }
-            }
+    let facts = key.metadata_key();
+    if !want_cover && let Some(details) = config.and_then(|cache| cache.labels(&facts)) {
+        if !crate::analysis_cache::unchanged(&file, key, cancel) {
+            return Err(());
         }
+        return Ok(details);
     }
-    let bytes = process::probe(&file, cancel, started)?;
+    let details = probe_file(&file, want_cover, cancel, started)?;
+    if !crate::analysis_cache::unchanged(&file, key, cancel) {
+        return Err(());
+    }
+    if let Some(cache) = config {
+        cache.save_labels(&facts, &details);
+    }
+    Ok(details)
+}
+
+/// Reuse the restricted descriptor probe for local media and private network snapshots.
+/// The temporary file identity must never become a persistent metadata key.
+pub(crate) fn probe_file(
+    file: &std::fs::File,
+    want_cover: bool,
+    cancel: &AtomicBool,
+    started: Instant,
+) -> Result<Details, ()> {
+    let key = SourceKey::read(file, 0).map_err(|_| ())?;
+    let bytes = process::probe(file, cancel, started)?;
     let json: Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
     let title = track_title(&json);
     let search_text = search_tags(&json);
     let cover = if want_cover {
         cover_stream(&json).and_then(|stream| {
-            let rgba = process::cover(&file, stream, cancel, started).ok()?;
+            let rgba = process::cover(file, stream, cancel, started).ok()?;
             if rgba.len() != COVER_BYTES {
                 return None;
             }
@@ -139,22 +166,8 @@ fn inspect_cached(
     } else {
         None
     };
-    if cancel.load(Ordering::Relaxed) || SourceKey::read(&file, 0).map_err(|_| ())? != key {
+    if cancel.load(Ordering::Relaxed) || SourceKey::read(file, 0).map_err(|_| ())? != key {
         return Err(());
-    }
-    if let Some(database) = &mut database {
-        let record = resolibre_storage::metadata::Metadata {
-            title: title.clone(),
-            search_text: search_text.clone(),
-            duration_seconds: track_duration(&json),
-        };
-        if database
-            .save_metadata(&key.metadata_key(), &record)
-            .is_err()
-            && let Some(config) = config
-        {
-            config.warn();
-        }
     }
     Ok(Details {
         tags: media_tags(&json),
@@ -219,6 +232,17 @@ fn track_title(json: &Value) -> Option<String> {
     Some(format!("{} – {}", tags.artist, tags.title))
 }
 
+const SEARCH_FIELDS: [&str; 8] = [
+    "artist",
+    "title",
+    "album",
+    "album_artist",
+    "date",
+    "year",
+    "disc",
+    "discnumber",
+];
+
 /// Collects only searchable music tags, with container precedence and the existing per-field bounds.
 fn search_tags(json: &Value) -> String {
     let audio = json["streams"].as_array().and_then(|streams| {
@@ -230,16 +254,7 @@ fn search_tags(json: &Value) -> String {
         return String::new();
     };
     let mut fields = Vec::new();
-    for name in [
-        "artist",
-        "title",
-        "album",
-        "album_artist",
-        "date",
-        "year",
-        "disc",
-        "discnumber",
-    ] {
+    for name in SEARCH_FIELDS {
         if let Some(value) =
             tag(&json["format"]["tags"], name).or_else(|| tag(&audio["tags"], name))
         {
@@ -308,7 +323,7 @@ impl Job<WarmMetadata> {
         let thread = thread::Builder::new()
             .name("resolibre-metadata-load".into())
             .spawn(move || {
-                let Some(database) = config.metadata_database() else {
+                let Some(database) = config.database() else {
                     return Ok(Vec::new());
                 };
                 let mut records = Vec::new();
@@ -326,16 +341,7 @@ impl Job<WarmMetadata> {
                         Ok(Some(record))
                             if crate::analysis_cache::unchanged(&file, key, &worker_cancel) =>
                         {
-                            records.push((
-                                id,
-                                Details {
-                                    tags: MediaTags::default(),
-                                    title: record.title,
-                                    search_text: record.search_text,
-                                    duration_seconds: record.duration_seconds,
-                                    cover: None,
-                                },
-                            ));
+                            records.push((id, Details::from(record)));
                         }
                         Err(_) => {
                             config.warn();

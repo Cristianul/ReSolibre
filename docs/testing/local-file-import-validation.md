@@ -3,6 +3,12 @@
 Read with [local file drops](../architecture/features/local-file-import.md).
 Linux x86_64, debug, pinned Slint/winit and libmpv.
 
+## Mounted folders
+
+In an isolated Linux display, Open imported nested tracks through read-only
+SSHFS and KDE KIO-FUSE SMB mounts. A generated SMB pulse measured 120 BPM.
+Wine returned two files from a mapped test drive.
+
 ## Checks
 
 - Workspace/all targets: 76 tests pass; 16 opt-in tests excluded.

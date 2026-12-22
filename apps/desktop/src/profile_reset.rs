@@ -15,6 +15,22 @@ mod windows;
 #[cfg(windows)]
 pub use windows::clear;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Cache,
+    Profile,
+}
+
+impl Scope {
+    /// Cache clearing deliberately excludes the profile root and saved presets.
+    fn folders(self) -> &'static [&'static str] {
+        match self {
+            Self::Cache => &["analysis"],
+            Self::Profile => &["analysis", "eq-presets"],
+        }
+    }
+}
+
 const INVALID: &str = "Unexpected file in application data; reset cancelled";
 
 /// Pins a real directory descriptor so later parent-path replacement cannot redirect deletion.
@@ -36,12 +52,14 @@ fn anchored(file: &File) -> PathBuf {
 /// Validates all known data before deleting any; retained empty directories and lock files carry no settings.
 /// The caller must hold exclusive profile access and stop every application worker first.
 #[cfg(unix)]
-pub fn clear(path: &Path) -> Result<(), &'static str> {
+pub fn clear(path: &Path, scope: Scope) -> Result<(), &'static str> {
     let root = directory(path)?;
     let mut directories = vec![root];
     let mut files = Vec::new();
-    collect(&directories[0], "root", &mut files)?;
-    for name in ["analysis", "eq-presets"] {
+    if scope == Scope::Profile {
+        collect(&directories[0], "root", &mut files)?;
+    }
+    for &name in scope.folders() {
         let child = anchored(&directories[0]).join(name);
         match child.symlink_metadata() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -51,6 +69,9 @@ pub fn clear(path: &Path) -> Result<(), &'static str> {
         let retained = directory(&child)?;
         collect(&retained, name, &mut files)?;
         directories.push(retained);
+    }
+    if scope == Scope::Profile {
+        crate::picker::music::history::clear_secret(path)?;
     }
     for path in files {
         fs::remove_file(path).map_err(|_| "Cannot finish application reset")?;
@@ -87,7 +108,10 @@ fn collect(directory: &File, kind: &str, files: &mut Vec<PathBuf>) -> Result<(),
             continue;
         }
         let known = match kind {
-            "root" => matches!(name, "session-v1.bin" | "equalizer-v1.txt"),
+            "root" => matches!(
+                name,
+                "session-v1.bin" | "equalizer-v1.txt" | crate::picker::music::history::FILE
+            ),
             "analysis" => matches!(
                 name,
                 "analysis.sqlite3"
@@ -124,7 +148,10 @@ fn transaction_file(name: &str, kind: &str) -> bool {
         return false;
     }
     match kind {
-        "root" => matches!(target, "session-v1.bin" | "equalizer-v1.txt"),
+        "root" => matches!(
+            target,
+            "session-v1.bin" | "equalizer-v1.txt" | crate::picker::music::history::FILE
+        ),
         "eq-presets" => target.ends_with(".resolibre-eq"),
         _ => false,
     }

@@ -48,7 +48,24 @@ guest ok = no
 """
 
 
-def check(directory, binary, wrapper):
+def check_large(directory, music, binary, password):
+    """Cover both sides of the 50,000-track limit on a private read-only share."""
+    tree = music / "Large"
+    tree.mkdir()
+    for disc in range(200):
+        album = tree / f"Album {disc:03d}"
+        album.mkdir()
+        (album / "cover.jpg").touch()
+        for track in range(250):
+            (album / f"Track {track:03d}.flac").touch()
+    run(binary, directory, "large", "smb3", 15445, "Large", password, account="root")
+    (tree / "one-more.flac").touch()
+    run(binary, directory, "overflow", "smb3", 15445, "Large", password, account="root")
+    require(sum(1 for path in tree.rglob("*.flac") if path.stat().st_size == 0) == 50001,
+            "large file fixture changed")
+
+
+def check(directory, binary, wrapper, large):
     """Serve only generated music to the worker in this loopback-only namespace."""
     music = directory / "music"
     music.mkdir(mode=0o700)
@@ -69,10 +86,13 @@ def check(directory, binary, wrapper):
     try:
         time.sleep(1)
         require(server.poll() is None, "private Samba server failed to start")
-        for case, name in [("capture", "clip.flac"), ("journey", "long.wav"), ("library", "Album")]:
+        run(binary, directory, "shares", "smb3", 15445, "", password, account="root")
+        for case, name in [("capture", "clip.flac"), ("journey", "long.wav"), ("library", "Album"), ("index", "Index"), ("mix", "Mix")]:
             run(binary, directory, case, "smb3", 15445, name, password, account="root")
         after = {item: snapshot(item) for item in music.rglob("*") if item.is_file()}
         require(before == after, "SMB3 source changed")
+        if large:
+            check_large(directory, music, binary, password)
     finally:
         server.terminate()
         try:
@@ -87,6 +107,7 @@ def main():
     logging.disable(logging.CRITICAL)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("uid_wrapper", type=Path, help="trusted Samba test library libuid_wrapper.so")
+    parser.add_argument("--large", action="store_true", help="also create 50,001 temporary empty tracks")
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--original-network", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -96,7 +117,8 @@ def main():
         binary = build_worker()
         subprocess.run(["unshare", "--map-root-user", "--net", sys.executable,
                         Path(__file__).resolve(), wrapper, "--worker", binary,
-                        "--original-network", os.readlink("/proc/self/ns/net")], check=True)
+                        "--original-network", os.readlink("/proc/self/ns/net"),
+                        *(["--large"] if args.large else [])], check=True)
         return
     mapping = Path("/proc/self/uid_map").read_text().split()
     require(len(mapping) == 3 and mapping[0] == "0" and mapping[1] != "0"
@@ -106,7 +128,7 @@ def main():
             "expected private network namespace")
     subprocess.run(["ip", "link", "set", "lo", "up"], check=True, timeout=5)
     with tempfile.TemporaryDirectory(prefix="network-samba-", dir="/tmp") as temporary:
-        check(Path(temporary), args.worker, wrapper)
+        check(Path(temporary), args.worker, wrapper, args.large)
     print("PASS encrypted SMB3 playback, seeking, import and preservation")
 
 

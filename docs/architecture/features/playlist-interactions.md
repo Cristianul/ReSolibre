@@ -12,7 +12,9 @@ Importing files: [file drops](local-file-import.md). Traversal: [order](queue-pl
 
 ## Current Behavior
 
-Single click selects a row without audio commands. Double click or Enter plays the
+Click selects one row. Ctrl-click toggles individual IDs. Shift-click or Shift+Arrow
+extends from the anchor in filtered order. Ctrl+Shift adds the range.
+Search removes hidden IDs from selection. Double click or Enter plays the
 selected occurrence through the existing session action. Selection belongs to the
 view and uses string occurrence IDs; current audio identity remains worker-owned.
 Automatic track changes do not move the user's browsing selection or scroll.
@@ -33,11 +35,11 @@ hosts, offscreen rows and reorder drags suspend motion; only active overflow rea
 the frame clock. Text remains complete for accessibility and main-title clicks
 retain the existing Library reveal action.
 
-Rows have no inline move/delete buttons. Right click selects the row and opens
-**Analyze** and **Delete**; Escape/outside click dismisses it.
-[Analysis](library-analysis.md) runs without starting playback. Delete key uses the same removal
-action. This removes only the queue occurrence, never the source file. Removing
-the current entry retains the existing stop/fallback behavior.
+Right-click preserves a selected group or targets one other row. **Analyze selected**
+and **Delete** dispatch one bounded command each. The footer analyzes the selection
+when multiple rows are selected and no batch is active. Escape closes the menu.
+Delete removes occurrences only. Removing current audio stops playback and selects
+the next survivor or the last remaining row. Other removals preserve playback.
 
 Dragging beyond 6 logical pixels displays an insertion line. Edge autoscroll runs
 only during a drag. Release inside the list submits one `QueueAction::MoveTo` with
@@ -73,6 +75,10 @@ UI/src paths above are relative to `apps/desktop/`.
 
 ## Tests
 
+Library search and playlist tests cover modifier clicks, filtered ranges, duplicate
+titles and batch forwarding. Session tests cover stale IDs, selection limits,
+source preservation and removing current versus other rows.
+
 `playlist_window/interaction_tests.rs` exercises actual compiled pointer recognition:
 single/double click, duplicate titles/large IDs, Escape, drag, contextual deletion,
 model replacement, disabled input, long-list autoscroll and reveal. Host tests check
@@ -93,7 +99,7 @@ by the corrected native tests.
 
 ## Edge Cases
 
-Queue bound remains 1,024 entries. IDs are not floating-point values or titles.
+Queue limit is 50,000 entries. IDs are not floating-point values or titles.
 Gestures never delete music. Explicit [analysis](library-analysis.md) reads media;
 queue edits need no new persistence format, dependency or global input capture. Model replacement cancels captured edits; worker
 validation rejects stale neighbour IDs even if they disappear after release.

@@ -103,7 +103,7 @@ fn native_theme_preview() {
     main.run().unwrap();
 }
 
-/// Captures both submenu and destructive confirmation through real menu clicks without deleting data.
+/// Captures both reset scopes through real menu clicks and cancels without deleting data.
 #[test]
 #[ignore = "requires isolated native display and RESOUL_PREVIEW_DIR"]
 fn native_app_menu_preview() {
@@ -121,13 +121,15 @@ fn native_app_menu_preview() {
             let main = weak.upgrade().unwrap();
             match step {
                 0 => crate::ui_tests::click(&main, "Application menu"),
-                1 | 2 | 6 => {
+                1 | 2 | 6 | 10 => {
                     let pixels = main.window().take_snapshot().unwrap();
                     image::save_buffer(
                         directory.join(if step == 1 {
                             "system-menu.png"
                         } else if step == 2 {
                             "app-menu.png"
+                        } else if step == 10 {
+                            "cache-dialog.png"
                         } else {
                             "reset-dialog.png"
                         }),
@@ -144,7 +146,14 @@ fn native_app_menu_preview() {
                 3 => crate::ui_tests::click(&main, "Spectrum palette"),
                 4 => crate::ui_tests::click(&main, "Application menu"),
                 5 => crate::ui_tests::click(&main, "Reset application data"),
+                7 => {
+                    assert!(!main.get_cache_only());
+                    crate::ui_tests::click(&main, "Cancel reset");
+                }
+                8 => crate::ui_tests::click(&main, "Application menu"),
+                9 => crate::ui_tests::click(&main, "Reset cache"),
                 _ => {
+                    assert!(main.get_cache_only());
                     crate::ui_tests::click(&main, "Cancel reset");
                     assert!(!main.get_reset_confirm());
                     assert!(main.get_spectrum());

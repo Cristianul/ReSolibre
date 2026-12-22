@@ -79,15 +79,15 @@ impl ShuffleOrder {
     }
 
     /// Prunes a removed occurrence from pending work and all retained history visits.
-    pub(super) fn remove(&mut self, id: u64) {
+    pub(super) fn remove(&mut self, ids: &std::collections::HashSet<u64>) {
         let retained_prefix = self
             .history
             .iter()
             .take(self.cursor + 1)
-            .filter(|entry| **entry != id)
+            .filter(|entry| !ids.contains(entry))
             .count();
-        self.remaining.retain(|entry| *entry != id);
-        self.history.retain(|entry| *entry != id);
+        self.remaining.retain(|entry| !ids.contains(entry));
+        self.history.retain(|entry| !ids.contains(entry));
         self.cursor = retained_prefix.saturating_sub(1);
     }
 

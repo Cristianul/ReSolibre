@@ -12,6 +12,11 @@ operating-system audio output selection.
 
 ## Current Behavior
 
+Launching again shows the existing player and requested Library without
+changing playback. Before UI or audio starts, Linux claims a profile-specific
+abstract Unix socket and checks peer UID. Windows uses a session-local event.
+Only a show signal is accepted. Picker helpers bypass this check.
+
 After startup one desktop bridge publishes the displayed session. Linux
 exposes MPRIS Player on the session bus and a StatusNotifierItem where a
 watcher accepts it. Windows binds SMTC and a three-button thumbnail toolbar
@@ -43,6 +48,7 @@ The application menu has two saved settings, initially enabled.
 
 ## Key Files
 
+- `apps/desktop/src/instance.rs` owns single-instance activation.
 - `apps/desktop/src/media/mod.rs` owns projection, dispatch and visibility.
 - `media/linux/` and `media/windows/` implement the platform integrations.
 - `crates/resolibre-audio/src/session/worker.rs` checks absolute play intent,
@@ -54,6 +60,8 @@ The application menu has two saved settings, initially enabled.
 Run `cargo test --workspace --all-targets --locked`. The Linux bus suite
 requires dbus-run-session and timeout. It exercises real D-Bus clients,
 a private watcher, invalid requests, overload, collisions and art revocation.
+Instance tests cover racing launches, profile isolation, restart and a stalled
+Linux listener. The native journey verifies relaunch from the tray while paused.
 Run the native Linux journey with generated audio and a virtual compositor:
 
 ```sh

@@ -94,7 +94,13 @@ fn playlist_visibility_reuses_window_and_actions() {
     assert!(playlist.window().is_visible());
     assert_eq!(playlist.get_selected_id(), "81");
     main.set_current(0);
-    playlist.set_playlist_scroll(-216.0);
+    let row =
+        i_slint_backend_testing::ElementHandle::find_by_element_type_name(&playlist, "QueueRow")
+            .next()
+            .unwrap();
+    let scroll = -6.0 * row.size().height;
+    assert!(scroll < 0.);
+    playlist.set_playlist_scroll(scroll);
     main.invoke_toggle_playlist();
     assert!(!main.get_playlist_visible());
     assert!(!playlist.window().is_visible());
@@ -115,7 +121,7 @@ fn playlist_visibility_reuses_window_and_actions() {
     main.invoke_toggle_playlist();
     assert!(playlist.window().is_visible());
     assert_eq!(playlist.get_tracks().row_count(), 100);
-    assert_eq!(playlist.get_playlist_scroll(), -216.0);
+    assert_eq!(playlist.get_playlist_scroll(), scroll);
     assert!(!main.get_eq_expanded());
     playlist
         .window()
@@ -263,8 +269,8 @@ fn native_playlist_preview() {
             status: 1,
         },
     ])));
-    main.set_analysis_summary("1 analyzed · 1 failed · 2 pending".into());
-    main.set_analysis_busy(true);
+    main.set_analysis_summary("1 done · 1 failed".into());
+    main.set_analysis_pending(2);
     main.set_library_duration("01:03:30".into());
     main.set_current(2);
     main.set_track_title("Night Drive — 音楽".into());
@@ -323,6 +329,22 @@ fn native_playlist_preview() {
                     );
                     let pixels = window.take_snapshot().unwrap();
                     assert_eq!(pixels.as_bytes()[3], 0, "window corner must be transparent");
+                    if name == "playlist.png" {
+                        // Sample the clear gap after Analyze, across the panel's former bottom edge.
+                        let scale = window.scale_factor();
+                        let x = (232. * scale) as usize;
+                        let seam = pixels.height() as usize - (16. * scale) as usize;
+                        let offset = (seam * pixels.width() as usize + x) * 4;
+                        let stride = pixels.width() as usize * 4;
+                        for channel in offset..offset + 3 {
+                            let above = pixels.as_bytes()[channel - stride];
+                            let below = pixels.as_bytes()[channel];
+                            assert!(
+                                above.abs_diff(below) <= 3,
+                                "visible strip below Library actions"
+                            );
+                        }
+                    }
                     image::save_buffer(
                         directory.join(if wayland {
                             format!("wayland-{name}")
@@ -366,9 +388,10 @@ fn native_playlist_preview() {
                         .window()
                         .set_position(slint::PhysicalPosition::new(80, 140));
                 }
-                playlist
-                    .window()
-                    .set_size(slint::LogicalSize::new(320.0, 516.0));
+                playlist.window().set_size(slint::LogicalSize::new(
+                    320.0,
+                    playlist.get_initial_height(),
+                ));
             } else if step == 5 {
                 let playlist = owner.borrow().test_window();
                 let pixels = playlist.window().take_snapshot().unwrap();
@@ -428,4 +451,41 @@ fn native_playlist_preview() {
     );
     main.run().unwrap();
     host.borrow_mut().close();
+}
+
+/// Both actions forward the same visible IDs once, even when titles are duplicates.
+#[test]
+fn multi_actions_forward_one_batch() {
+    i_slint_backend_testing::init_no_event_loop();
+    let main = PlayerWindow::new().unwrap();
+    main.show().unwrap();
+    main.set_tracks(ModelRc::new(VecModel::from(
+        (1..=4)
+            .map(|id| TrackRow {
+                id: id.to_string().into(),
+                title: "Same".into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    let host = connect(&main, Default::default(), Default::default());
+    host.borrow_mut().show(&main, &host).unwrap();
+    let window = host.borrow().test_window();
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let record = actions.clone();
+    main.on_edit_selection(move |ids, remove| {
+        record.borrow_mut().push((
+            remove,
+            ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+        ))
+    });
+    window.invoke_choose_row("2".into(), false, false);
+    window.invoke_choose_row("4".into(), true, false);
+    window.invoke_analyze_track("2".into());
+    window.invoke_remove_track("4".into());
+    let expected = vec!["2".to_string(), "4".to_string()];
+    assert_eq!(
+        *actions.borrow(),
+        [(false, expected.clone()), (true, expected)]
+    );
 }

@@ -21,6 +21,9 @@ export component QueueView inherits FocusScope {
     in property <bool> spectrum;
     in-out property <length> scroll: 0px;
     in-out property <string> selected-id;
+    in-out property <[string]> selected-ids;
+    callback choose-row(string, bool, bool);
+    pure callback contains-id([string], string) -> bool;
     pure callback locate-track(string) -> int;
     callback play(string);
     callback remove(string);
@@ -62,7 +65,7 @@ export component QueueView inherits FocusScope {
     public function reveal-current() {
         root.cancel();
         if root.current >= 0 && root.current < root.tracks.length {
-            root.selected-id = root.tracks[root.current].id;
+            root.choose-row(root.tracks[root.current].id, false, false);
             root.scroll = clamp(-root.current * Theme.queue-row-height + (root.height - Theme.queue-row-height) / 2,
                 min(0px, root.height - root.tracks.length * Theme.queue-row-height), 0px);
         }
@@ -82,14 +85,14 @@ export component QueueView inherits FocusScope {
         }
         root.pressed-id = ""; root.dragging = false; root.insertion = -1;
     }
-    // Delete removes a single queue occurrence; the source file is never touched.
+    // Delete removes the selected queue occurrences; the source file is never touched.
     function delete-menu-entry() {
         let id = root.menu-id;
         root.cancel();
         if root.enabled && root.index-of(id) >= 0 { root.remove(id); }
         root.focus();
     }
-    // Analysis acts on this occurrence without selecting or starting its audio.
+    // Analysis acts on the selection without selecting or starting its audio.
     function analyze-menu-entry() {
         let id = root.menu-id;
         root.cancel();
@@ -113,7 +116,7 @@ export component QueueView inherits FocusScope {
         if event.text == Key.UpArrow || event.text == Key.DownArrow {
             let next = clamp(root.index-of(root.selected-id) + (event.text == Key.DownArrow ? 1 : -1), 0, root.tracks.length - 1);
             if root.tracks.length > 0 {
-                root.selected-id = root.tracks[next].id;
+                root.choose-row(root.tracks[next].id, false, event.modifiers.shift);
                 root.scroll = clamp(root.scroll, -next * Theme.queue-row-height, max(0px, root.height - Theme.queue-row-height) - next * Theme.queue-row-height);
                 root.scroll-by(0px);
             }
@@ -126,13 +129,13 @@ export component QueueView inherits FocusScope {
         for track[index] in root.tracks: QueueRow {
             analysis-status: root.analysis-state(root.analysis-states, track.id);
             title: track.title; duration: track.duration; number: track.number;
-            selected: root.selected-id == track.id;
+            selected: root.selected-id == track.id || root.contains-id(root.selected-ids, track.id);
             current: root.current == index || root.other-current == index;
             playing: root.playing; motion-enabled: root.motion-enabled && !root.dragging; spectrum: root.spectrum;
             hovered: touch.has-hover && root.row-at(touch.mouse-y) == index;
             in-view: self.y + root.scroll + self.height > 0px && self.y + root.scroll < root.height;
             enabled: root.enabled;
-            select => { root.selected-id = track.id; root.focus(); }
+            select => { root.choose-row(track.id, false, false); root.focus(); }
             view-analysis => { root.view-analysis(track.id); }
         }
     }
@@ -148,13 +151,17 @@ export component QueueView inherits FocusScope {
                 if event.button == PointerEventButton.left && analysis-id != "" {
                     root.pressed-analysis = analysis-id; root.press-y = self.mouse-y;
                 } else if index >= 0 && index < root.tracks.length {
-                    root.selected-id = root.tracks[index].id;
+                    let id = root.tracks[index].id;
                     if event.button == PointerEventButton.left {
+                        root.choose-row(id, event.modifiers.control, event.modifiers.shift);
+                    }
+                    if event.button == PointerEventButton.left && !event.modifiers.control && !event.modifiers.shift {
                         root.pressed-id = root.selected-id; root.press-y = self.mouse-y;
                         root.suppress-double = false;
                     }
                     if event.button == PointerEventButton.right {
-                        root.menu-id = root.selected-id;
+                        if !root.contains-id(root.selected-ids, id) { root.choose-row(id, false, false); }
+                        root.menu-id = id;
                         root.menu-x = self.mouse-x; root.menu-y = self.mouse-y;
                     }
                 }
@@ -204,13 +211,13 @@ export component QueueView inherits FocusScope {
             ActionButton {
                 x: 6px; y: 6px; width: parent.width - 12px; height: 32px;
                 compact: true; quiet: true; align-left: true;
-                icon: @image-url("../assets/analysis.svg"); caption: @tr("Analyze");
-                label: @tr("Analyze track"); clicked => { root.analyze-menu-entry(); }
+                icon: @image-url("../assets/analysis.svg"); caption: root.selected-ids.length > 1 ? @tr("Analyze selected") : @tr("Analyze");
+                label: root.selected-ids.length > 1 ? @tr("Analyze selected") : @tr("Analyze track"); clicked => { root.analyze-menu-entry(); }
             }
             ActionButton {
                 x: 6px; y: 42px; width: parent.width - 12px; height: 32px;
                 compact: true; quiet: true; align-left: true;
-                icon: @image-url("../assets/x.svg"); caption: @tr("Delete");
+                icon: @image-url("../assets/x.svg"); caption: root.selected-ids.length > 1 ? @tr("Delete ({})", root.selected-ids.length) : @tr("Delete");
                 label: @tr("Delete from library"); clicked => { root.delete-menu-entry(); }
             }
         }

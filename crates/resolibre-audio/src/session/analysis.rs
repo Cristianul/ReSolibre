@@ -9,7 +9,7 @@ use crate::{
     original_audio::SourceKey,
     track_analysis::{TrackInput, TrackJob},
 };
-use resolibre_core::queue::{Advance, Queue, RepeatMode};
+use resolibre_core::queue::Queue;
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug, Default)]
@@ -62,15 +62,15 @@ pub(super) struct AnalysisRuntime {
     persistent: Option<Arc<crate::analysis_cache::CacheConfig>>,
     active: Option<Active>,
     pending: VecDeque<Request>,
-    completed: Option<u64>,
+    completed: Option<(u64, f64)>,
+    metadata: Option<(u64, crate::metadata::Details)>,
     reports: reports::Reports,
-    queue_revision: Option<u64>,
+    queue_paths: Option<std::sync::Weak<[PathBuf]>>,
     cache_status: Option<crate::analysis_cache::status::StatusJob>,
     cache_checked: std::collections::HashSet<u64>,
     requested: std::collections::HashSet<u64>,
     automatic_current: Option<(u64, u64)>,
     automatic_next: Option<(u64, u64)>,
-    automatic_order: Option<(u64, u64, bool, RepeatMode)>,
 }
 
 impl AnalysisRuntime {
@@ -83,8 +83,18 @@ impl AnalysisRuntime {
     }
 
     /// Transfers one successful completion so automatic rhythm can discard older in-memory estimates.
-    pub(super) fn take_completed(&mut self) -> Option<u64> {
+    pub(super) fn take_completed(&mut self) -> Option<(u64, f64)> {
         self.completed.take()
+    }
+
+    /// Transfer the single active network probe to the queue's metadata owner.
+    pub(super) fn take_metadata(&mut self) -> Option<(u64, crate::metadata::Details)> {
+        self.metadata.take()
+    }
+
+    /// Import and reconnect authorize background analysis only for these occurrences.
+    pub(super) fn index_import(&mut self, id: u64, snapshot: &mut Snapshot) {
+        self.enqueue(id, false, false, snapshot);
     }
 
     /// Library jobs yield between tracks to automatic current/next rhythm preparation.
@@ -113,12 +123,18 @@ impl AnalysisRuntime {
         self.active.is_some()
     }
 
+    /// Avoid scanning a large pending queue every playback tick for already running or finished tracks.
+    fn is_pending(&self, id: u64, snapshot: &Snapshot) -> bool {
+        snapshot.library_analysis.get(&id) == Some(&LibraryAnalysisStatus::Queued)
+            && self.pending.iter().any(|request| request.id == id)
+    }
+
     /// Promotes a requested current-track plot ahead of other library work, including an in-flight background job.
     pub(super) fn prioritize_current(&mut self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) {
         let Some(current) = queue.current_id() else {
             return;
         };
-        if !self.pending.iter().any(|request| request.id == current) {
+        if !self.is_pending(current, snapshot) {
             return;
         }
         if self
@@ -139,7 +155,12 @@ impl AnalysisRuntime {
     }
 
     /// Rechecks cached full reports once per playback generation, decoding only missing or changed audio.
-    pub(super) fn request_automatic(&mut self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) {
+    pub(super) fn request_automatic(
+        &mut self,
+        queue: &Queue<PathBuf>,
+        snapshot: &mut Snapshot,
+        next: Option<u64>,
+    ) {
         let Some(current) = queue.current_id() else {
             return;
         };
@@ -149,34 +170,14 @@ impl AnalysisRuntime {
             self.enqueue(current, false, false, snapshot);
         }
 
-        if !snapshot.mix_enabled {
-            return;
-        }
-        let order = (
-            snapshot.generation,
-            snapshot.queue_revision,
-            queue.shuffle(),
-            queue.repeat(),
-        );
-        if self.automatic_order == Some(order) {
-            return;
-        }
-        self.automatic_order = Some(order);
-        let previous_next = self.automatic_next.take();
-        let mut lookahead = queue.clone();
-        let Some(index) = lookahead.advance(Advance::Ended) else {
+        let Some(next) = next.filter(|id| *id != current) else {
+            self.automatic_next = None;
             return;
         };
-        if crate::network::is_remote(&lookahead.entries()[index].source) {
-            return;
-        }
-        let next = lookahead.entries()[index].id;
         let next_target = (snapshot.generation, next);
-        if next != current {
+        if self.automatic_next != Some(next_target) {
             self.automatic_next = Some(next_target);
-            if previous_next != Some(next_target) {
-                self.enqueue(next, false, false, snapshot);
-            }
+            self.enqueue(next, false, false, snapshot);
         }
     }
 
@@ -185,7 +186,7 @@ impl AnalysisRuntime {
         let Some(current) = queue.current_id() else {
             return;
         };
-        if self.pending.iter().any(|request| request.id == current)
+        if self.is_pending(current, snapshot)
             || self
                 .active
                 .as_ref()
@@ -196,9 +197,7 @@ impl AnalysisRuntime {
         let Some((generation, next)) = self.automatic_next else {
             return;
         };
-        if generation != snapshot.generation
-            || next == current
-            || !self.pending.iter().any(|request| request.id == next)
+        if generation != snapshot.generation || next == current || !self.is_pending(next, snapshot)
         {
             return;
         }
@@ -373,12 +372,48 @@ impl AnalysisRuntime {
         }
     }
 
-    /// Captures the entire bounded library, including rows hidden by presentation search.
-    pub(super) fn request_all(&mut self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) {
+    /// Recheck selected occurrences as one batch. Offline restored rows are not decoder failures.
+    pub(super) fn request_batch(
+        &mut self,
+        queue: &Queue<PathBuf>,
+        snapshot: &mut Snapshot,
+        selection: Option<Vec<u64>>,
+        connections: &std::collections::HashMap<u64, crate::network::Directory>,
+    ) {
+        let selected =
+            selection.map(|ids| ids.into_iter().collect::<std::collections::HashSet<_>>());
+        let mut offline = false;
         for entry in queue.entries() {
-            if !crate::network::is_remote(&entry.source) {
-                self.enqueue(entry.id, false, false, snapshot);
+            if selected
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(&entry.id))
+            {
+                continue;
             }
+            if crate::network::is_remote(&entry.source) && !connections.contains_key(&entry.id) {
+                offline = true;
+                continue;
+            }
+            self.enqueue(entry.id, false, selected.is_some(), snapshot);
+        }
+        if offline {
+            snapshot.error =
+                Some("Offline tracks skipped. Reconnect in Library → Open → Network".into());
+        }
+        if let Some(selected) = selected {
+            let mut priority = VecDeque::new();
+            self.pending.retain(|request| {
+                if !selected.contains(&request.id) {
+                    return true;
+                }
+                priority.push_back(Request {
+                    force: true,
+                    ..*request
+                });
+                false
+            });
+            priority.append(&mut self.pending);
+            self.pending = priority;
         }
     }
 
@@ -400,14 +435,21 @@ impl AnalysisRuntime {
             active.job.cancel();
             active.cancelled = true;
         }
-        if let Some(index) = self.pending.iter().position(|request| request.id == id) {
-            if !foreground {
-                return;
-            }
-            if let Some(previous) = self.pending.remove(index) {
-                // Opening the same badge must not downgrade an explicit fresh retry to a cache read.
-                force |= previous.force;
-            }
+        // Queued badges already index every pending ID. Only promotions need its position.
+        if !foreground
+            && matches!(
+                snapshot.library_analysis.get(&id),
+                Some(LibraryAnalysisStatus::Queued)
+            )
+        {
+            return;
+        }
+        if foreground
+            && let Some(index) = self.pending.iter().position(|request| request.id == id)
+            && let Some(previous) = self.pending.remove(index)
+        {
+            // Opening the same badge must not downgrade an explicit fresh retry to a cache read.
+            force |= previous.force;
         }
         let request = Request {
             id,
@@ -429,6 +471,7 @@ impl AnalysisRuntime {
         queue: &Queue<PathBuf>,
         snapshot: &mut Snapshot,
         available: bool,
+        connections: &std::collections::HashMap<u64, crate::network::Directory>,
     ) {
         self.reconcile_queue(queue, snapshot);
         self.restore_cached(queue, snapshot);
@@ -443,7 +486,7 @@ impl AnalysisRuntime {
         self.poll(snapshot);
         // Leave one scheduling turn between files for current/next rhythm and playback changes.
         if available && self.active.is_none() && !was_active {
-            self.start_next(player, queue, snapshot);
+            self.start_next(player, queue, snapshot, connections);
         }
         snapshot.analysis_pending = self.pending.len()
             + usize::from(self.active.as_ref().is_some_and(|active| !active.cancelled));
@@ -451,10 +494,16 @@ impl AnalysisRuntime {
 
     /// Prunes removed occurrences only on queue changes, avoiding quadratic work on every playback tick.
     fn reconcile_queue(&mut self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) {
-        if self.queue_revision == Some(snapshot.queue_revision) {
+        // Metadata also changes queue_revision. Only a structural edit replaces the path slice.
+        let paths = Arc::downgrade(&snapshot.saved.paths);
+        if self
+            .queue_paths
+            .as_ref()
+            .is_some_and(|previous| previous.ptr_eq(&paths))
+        {
             return;
         }
-        self.queue_revision = Some(snapshot.queue_revision);
+        self.queue_paths = Some(paths);
         let ids: std::collections::BTreeSet<_> =
             queue.entries().iter().map(|entry| entry.id).collect();
         self.pending.retain(|request| ids.contains(&request.id));
@@ -496,10 +545,15 @@ impl AnalysisRuntime {
             .entries()
             .iter()
             .filter(|entry| {
-                self.cache_checked.insert(entry.id) && !crate::network::is_remote(&entry.source)
+                self.cache_checked.insert(entry.id)
+                    && !self.requested.contains(&entry.id)
+                    && !crate::network::is_remote(&entry.source)
             })
             .map(|entry| (entry.id, entry.source.clone()))
-            .collect();
+            .collect::<Vec<_>>();
+        if entries.is_empty() {
+            return;
+        }
         match crate::analysis_cache::status::StatusJob::start(entries, config.clone()) {
             Ok(job) => self.cache_status = Some(job),
             Err(()) => config.warn(),
@@ -517,14 +571,14 @@ impl AnalysisRuntime {
         }
     }
 
-    /// Keeps all small measurements, with only five recently used full plots in memory.
-    fn remember_report(
-        &mut self,
+    /// Reuses measured beats only when the playing source agrees with the completed analysis.
+    pub(super) fn remote_tempo(
+        &self,
         id: u64,
-        report: Arc<resolibre_core::analysis::TrackAnalysis>,
-        digest: Option<[u8; 32]>,
-    ) {
-        self.reports.remember(id, report, digest);
+        key: [u8; 32],
+    ) -> Option<Arc<resolibre_core::analysis::tempo::TempoReport>> {
+        let tempo = self.reports.remote_tempo(id, key)?;
+        Some(Arc::new(tempo.clone()))
     }
 
     /// Shares a recent full plot without disk I/O or waiting for analysis work.
@@ -538,7 +592,13 @@ impl AnalysisRuntime {
             return;
         };
         let current = active.generation == Some(snapshot.generation);
-        let Some(result) = active.job.poll() else {
+        let result = active.job.poll();
+        if !active.cancelled
+            && let Some(details) = active.job.take_metadata()
+        {
+            self.metadata = Some((active.request.id, details));
+        }
+        let Some(result) = result else {
             if !active.cancelled {
                 let status = AnalysisStatus::Running {
                     decoded_seconds: active.job.progress(),
@@ -560,10 +620,15 @@ impl AnalysisRuntime {
         }
         match result {
             Ok(report) => {
-                self.completed = Some(active.request.id);
+                self.completed = Some((active.request.id, report.duration_seconds));
                 mark(snapshot, active.request.id, LibraryAnalysisStatus::Complete);
                 let report = Arc::new(report);
-                self.remember_report(active.request.id, Arc::clone(&report), active.job.digest());
+                self.reports.remember(
+                    active.request.id,
+                    Arc::clone(&report),
+                    active.job.digest(),
+                    active.job.network_key(),
+                );
                 let status = AnalysisStatus::Complete(report);
                 if current {
                     snapshot.analysis = status.clone();
@@ -587,6 +652,7 @@ impl AnalysisRuntime {
         player: Option<&mut LocalPlayer>,
         queue: &Queue<PathBuf>,
         snapshot: &mut Snapshot,
+        connections: &std::collections::HashMap<u64, crate::network::Directory>,
     ) {
         let Some(request) = self.pending.front().copied() else {
             return;
@@ -601,15 +667,27 @@ impl AnalysisRuntime {
         } else {
             None
         };
-        let result = if crate::network::is_remote(&queue.entries()[index].source) {
-            Err(())
+        let path = &queue.entries()[index].source;
+        let result = if crate::network::is_remote(path) {
+            connections
+                .get(&request.id)
+                .and_then(|folder| folder.resolve(path).ok())
+                .ok_or(())
+                .and_then(|track| {
+                    let input = TrackInput::Network {
+                        track,
+                        cover: generation.is_some(),
+                    };
+                    TrackJob::start_input(input, self.persistent.clone(), request.force)
+                        .map_err(|_| ())
+                })
         } else if selected {
             player
                 .ok_or(())
                 .and_then(|player| start_selected(player, self.persistent.clone(), request.force))
         } else {
             TrackJob::start_input(
-                TrackInput::Path(queue.entries()[index].source.clone()),
+                TrackInput::Path(path.clone()),
                 self.persistent.clone(),
                 request.force,
             )
@@ -693,7 +771,7 @@ mod tests {
         let id = queue.entries()[1].id;
         let mut snapshot = Snapshot::default();
         let mut runtime = AnalysisRuntime::default();
-        runtime.request_all(&queue, &mut snapshot);
+        runtime.request_batch(&queue, &mut snapshot, None, &Default::default());
         runtime.inspect(&queue, &mut snapshot, id, true);
         runtime.inspect(&queue, &mut snapshot, id, false);
         assert_eq!(runtime.pending.len(), 2);
@@ -770,8 +848,8 @@ mod tests {
         queue.select(0);
         let mut snapshot = Snapshot::default();
         let mut runtime = AnalysisRuntime::default();
-        runtime.request_all(&queue, &mut snapshot);
-        runtime.request_all(&queue, &mut snapshot);
+        runtime.request_batch(&queue, &mut snapshot, None, &Default::default());
+        runtime.request_batch(&queue, &mut snapshot, None, &Default::default());
         assert!(runtime.pending.iter().all(|request| !request.force));
         assert_eq!(
             runtime.pending.len(),
@@ -805,7 +883,7 @@ mod tests {
         assert!(runtime.pending.is_empty());
         assert!(snapshot.library_analysis.is_empty());
         queue.select(10);
-        runtime.request_all(&queue, &mut snapshot);
+        runtime.request_batch(&queue, &mut snapshot, None, &Default::default());
         runtime.prioritize_current(&queue, &mut snapshot);
         assert_eq!(
             runtime.pending.front().unwrap().id,
@@ -831,14 +909,21 @@ mod tests {
         let mut snapshot = Snapshot::default();
         let mut runtime = AnalysisRuntime::default();
         runtime.request_track(&queue, &mut snapshot, ids[2]);
-        runtime.request_automatic(&queue, &mut snapshot);
+        let mut rhythm = crate::session::rhythm::RhythmRuntime::default();
+        let next = rhythm
+            .mix_target(&queue, &mut snapshot)
+            .map(|index| queue.entries()[index].id);
+        runtime.request_automatic(&queue, &mut snapshot, next);
         assert!(snapshot.library_analysis.contains_key(&ids[0]));
         assert!(!snapshot.library_analysis.contains_key(&ids[1]));
         runtime.prioritize_current(&queue, &mut snapshot);
         assert_eq!(runtime.pending.front().unwrap().id, ids[0]);
 
         snapshot.mix_enabled = true;
-        runtime.request_automatic(&queue, &mut snapshot);
+        let next = rhythm
+            .mix_target(&queue, &mut snapshot)
+            .map(|index| queue.entries()[index].id);
+        runtime.request_automatic(&queue, &mut snapshot, next);
         assert_eq!(runtime.pending.len(), 3);
         runtime.pending.pop_front();
         runtime.prioritize_next(&queue, &mut snapshot);
@@ -847,7 +932,16 @@ mod tests {
 
         assert!(queue.move_adjacent(ids[1], true));
         snapshot.queue_revision += 1;
-        runtime.request_automatic(&queue, &mut snapshot);
+        snapshot.saved.paths = queue
+            .entries()
+            .iter()
+            .map(|entry| entry.source.clone())
+            .collect::<Vec<_>>()
+            .into();
+        let next = rhythm
+            .mix_target(&queue, &mut snapshot)
+            .map(|index| queue.entries()[index].id);
+        runtime.request_automatic(&queue, &mut snapshot, next);
         runtime.prioritize_next(&queue, &mut snapshot);
         assert_eq!(runtime.pending.front().unwrap().id, ids[2]);
 
@@ -855,8 +949,8 @@ mod tests {
         mark(&mut snapshot, ids[0], LibraryAnalysisStatus::Complete);
         let mut fresh = AnalysisRuntime::default();
         snapshot.mix_enabled = false;
-        fresh.request_automatic(&queue, &mut snapshot);
-        fresh.request_automatic(&queue, &mut snapshot);
+        fresh.request_automatic(&queue, &mut snapshot, None);
+        fresh.request_automatic(&queue, &mut snapshot, None);
         assert_eq!(fresh.pending.len(), 1);
         assert_eq!(fresh.pending.front().unwrap().id, ids[0]);
         assert!(!fresh.pending.front().unwrap().force);

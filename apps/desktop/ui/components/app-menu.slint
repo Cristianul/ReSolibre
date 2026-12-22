@@ -7,7 +7,7 @@ export component AppMenu inherits Rectangle {
     private property <bool> themes;
     callback dismiss();
     callback choose-theme(bool);
-    callback reset();
+    callback reset(bool);
     in property <bool> network-available;
     callback open-network();
     callback exit-player();
@@ -17,8 +17,8 @@ export component AppMenu inherits Rectangle {
     changed visible => { if root.visible { root.themes = false; first.focus(); } }
     TouchArea { clicked => { root.dismiss(); } }
     FocusScope {
-        x: parent.width - self.width - 100px; y: root.network-available && !root.themes ? 14px : 42px;
-        width: 252px; height: root.themes ? 132px : root.network-available ? 238px : 204px;
+        x: parent.width - self.width - 100px; y: min(36px, parent.height - self.height - 8px);
+        width: 252px; height: root.themes ? 132px : root.network-available ? 232px : 204px;
         key-pressed(event) => {
             if event.text == Key.Escape {
                 if root.themes { root.themes = false; first.focus(); } else { root.dismiss(); }
@@ -67,8 +67,13 @@ export component AppMenu inherits Rectangle {
                 }
                 if !root.themes: ActionButton {
                     compact: true; quiet: true; show-icon: false; align-left: true;
+                    label: @tr("Reset cache"); caption: @tr("Reset cache…");
+                    clicked => { root.reset(true); }
+                }
+                if !root.themes: ActionButton {
+                    compact: true; quiet: true; show-icon: false; align-left: true;
                     label: @tr("Reset application data"); caption: @tr("Reset application data…");
-                    clicked => { root.reset(); }
+                    clicked => { root.reset(false); }
                 }
                 if !root.themes: ActionButton {
                     compact: true; quiet: true; show-icon: false; align-left: true;
@@ -82,6 +87,7 @@ export component AppMenu inherits Rectangle {
 
 // Explicit confirmation keeps removal of imported references separate from source-file deletion.
 export component ResetDialog inherits Rectangle {
+    in property <bool> cache-only;
     in property <string> failure;
     callback cancel();
     callback confirm();
@@ -90,7 +96,7 @@ export component ResetDialog inherits Rectangle {
     changed visible => { if root.visible { cancel-button.focus(); } }
     TouchArea { clicked => { if root.failure == "" { root.cancel(); } } }
     FocusScope {
-        x: (parent.width - self.width) / 2; y: 52px;
+        x: (parent.width - self.width) / 2; y: min(44px, (parent.height - self.height) / 2);
         width: min(540px, parent.width - 32px); height: 194px;
         key-pressed(event) => {
             if event.text == Key.Escape && root.failure == "" { root.cancel(); return accept; }
@@ -100,9 +106,11 @@ export component ResetDialog inherits Rectangle {
             background: Theme.inset; border-width: 1px; border-color: Theme.edge; border-radius: 6px;
             VerticalLayout {
                 padding: 16px; spacing: 12px;
-                Text { text: root.failure == "" ? @tr("Reset all ReSolibre data?") : @tr("Reset could not finish"); color: Theme.text; font-size: 18px; font-weight: 600; }
+                Text { text: root.failure != "" ? @tr("Reset could not finish") : root.cache-only ? @tr("Reset music cache?") : @tr("Reset all ReSolibre data?"); color: Theme.text; font-size: 18px; font-weight: 600; }
                 Text {
-                    text: root.failure == "" ? @tr("Remove imported library entries, analyses, cached metadata, saved EQ presets and all settings. Original music files are kept. ReSolibre will close; reopen it for a fresh start.") : root.failure;
+                    text: root.failure != "" ? root.failure : root.cache-only
+                        ? @tr("Clear cached tags, durations and audio analyses. Your library, music, settings and saved logins will stay. ReSolibre will close. The cache rebuilds as you use the player.")
+                        : @tr("Remove library entries, analyses, cached metadata, EQ presets, saved network login and settings. Original music files are kept. ReSolibre will close.");
                     color: root.failure == "" ? Theme.muted : Theme.error;
                     wrap: word-wrap; font-size: 13px;
                 }
@@ -114,7 +122,8 @@ export component ResetDialog inherits Rectangle {
                         clicked => { if root.failure == "" { root.cancel(); } else { root.close-app(); } }
                     }
                     if root.failure == "": ActionButton {
-                        show-icon: false; label: @tr("Reset and close ReSolibre"); caption: @tr("Reset and close");
+                        show-icon: false; label: root.cache-only ? @tr("Clear cache and close ReSolibre") : @tr("Reset and close ReSolibre");
+                        caption: root.cache-only ? @tr("Clear and close") : @tr("Reset and close");
                         clicked => { root.confirm(); }
                     }
                 }

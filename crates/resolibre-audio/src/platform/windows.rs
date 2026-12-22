@@ -62,8 +62,19 @@ pub fn is_reparse(metadata: &Metadata) -> bool {
 
 /// Obtains a fresh cursor to an existing read-only source without a path-replacement race.
 pub(crate) fn independent_file(file: &File) -> io::Result<File> {
+    reopen_reader(file, FILE_SHARE_READ)
+}
+
+/// The scratch writer denies new writers, but its own write and delete rights must be shared.
+pub(crate) fn scratch_reader(file: &File) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_WRITE};
+    reopen_reader(file, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+}
+
+/// Give the caller a read-only handle with its own seek position.
+fn reopen_reader(file: &File, sharing: u32) -> io::Result<File> {
     // SAFETY: the source handle remains owned, and successful ReOpenFile transfers one new handle.
-    let handle = unsafe { ReOpenFile(file.as_raw_handle(), FILE_GENERIC_READ, FILE_SHARE_READ, 0) };
+    let handle = unsafe { ReOpenFile(file.as_raw_handle(), FILE_GENERIC_READ, sharing, 0) };
     if handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }

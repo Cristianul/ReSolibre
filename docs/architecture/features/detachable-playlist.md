@@ -25,7 +25,7 @@ reject stale activation, then stop. No focus stealing or always-on-top state.
 Native Wayland leaves stacking/switcher grouping to the compositor.
 
 `PlaylistPanel` shares [queue gestures](playlist-interactions.md) and actions.
-The footer holds Open/track count; errors/import progress sit above the queue.
+Open, Search, analysis and totals share one row with a seamless 16 px bottom inset.
 Selection and picker/close state follow main. Hide preserves the host, scroll and
 X11 geometry; show refreshes its model. Wayland recreates hidden native surfaces.
 Visibility persists; placement is per-run.

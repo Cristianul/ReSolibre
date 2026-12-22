@@ -113,20 +113,16 @@ impl Frame {
                 &state.cover,
             ),
         };
-        let track = index.and_then(|i| state.tracks.get(i)).map(|label| Track {
+        let track = state.media_track_id().map(|id| Track {
             generation: state.generation,
-            id: label.id,
+            id,
         });
-        let track = if state.network {
-            Some(Track {
-                generation: state.generation,
-                id: 0,
-            })
-        } else {
-            track
-        };
         let duration = micros(duration);
-        let publish = track.is_some() && share && !state.network;
+        // An imported selection can already have tags before playback and after Stop.
+        let remote_selection = index
+            .and_then(|i| state.saved.paths.get(i))
+            .is_some_and(|path| resolibre_audio::network::is_remote(path));
+        let publish = track.is_some() && share && !state.network && !remote_selection;
         Self {
             track,
             tags: publish.then(|| tags.clone()),

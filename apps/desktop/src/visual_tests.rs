@@ -224,7 +224,7 @@ fn palettes_preserve_playback_and_lower_panel_state() {
     window.on_eq_load(|_| panic!("palette must not load an EQ preset"));
     window.show().unwrap();
     window.window().set_size(slint::LogicalSize::new(
-        760.0,
+        632.0,
         window.invoke_window_height_for_eq(true),
     ));
     let themes = crate::themes::connect(&window, Default::default());
@@ -258,7 +258,7 @@ fn window_chrome_preserves_close_lifecycle_and_square_artwork() {
         observed.set(observed.get() + 1);
         slint::CloseRequestResponse::KeepWindowShown
     });
-    for width in [760.0, 860.0, 1200.0] {
+    for width in [632.0, 860.0, 1200.0] {
         window.window().set_size(slint::LogicalSize::new(
             width,
             window.invoke_window_height_for_eq(true),
@@ -325,12 +325,13 @@ fn rotary_click_maps_angles_and_rejects_other_gestures() {
         origin.x + dial.size().width / 2.0,
         origin.y + dial.size().height / 2.0,
     );
+    let radius = dial.size().width * 0.4;
     // Include fractional angles: targets must not snap to quadrants or whole percentages.
     for percent in [0.0_f32, 12.345, 16.6667, 50.0, 66.6667, 83.3333, 100.0] {
         let angle = (-225.0 + percent * 2.7).to_radians();
         let point = slint::LogicalPosition::new(
-            center.x + 30.0 * angle.cos(),
-            center.y + 30.0 * angle.sin(),
+            center.x + radius * angle.cos(),
+            center.y + radius * angle.sin(),
         );
         i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
         pointer(&window, point, "move");
@@ -340,7 +341,7 @@ fn rotary_click_maps_angles_and_rejects_other_gestures() {
         pointer(&window, point, "up");
         assert!((values.borrow().last().unwrap() - percent).abs() < 0.001);
     }
-    let right = slint::LogicalPosition::new(center.x + 30.0, center.y);
+    let right = slint::LogicalPosition::new(center.x + radius, center.y);
     for duration in [1001, 2000] {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
         let count = values.borrow().len();

@@ -349,62 +349,57 @@ fn context_analysis_badges_and_batch_controls_share_stable_ids() {
     window.set_search_query("does not match".into());
     assert_eq!(window.get_visible_tracks().row_count(), 0);
     click(&window, "Analyze all library tracks");
-    window.set_analysis_busy(true);
+    window.set_analysis_pending(1);
     click(&window, "Cancel library analysis");
     assert_eq!(*actions.borrow(), ["9007199254740994", "all", "cancel"]);
 }
 
-/// Only a release inside Library imports a row. A short click and an outside drag do nothing.
+/// Closed search returns its space to the queue and all footer actions share one line.
 #[test]
-fn network_browser_drag_targets_library() {
-    use crate::{NetworkAction, NetworkRow};
+fn compact_footer_keeps_the_queue_above_a_single_row() {
     i_slint_backend_testing::init_no_event_loop();
     let window = window();
-    window
-        .window()
-        .set_size(slint::LogicalSize::new(420., 516.));
-    let calls = Rc::new(RefCell::new(Vec::new()));
-    let recorded = calls.clone();
-    window.on_network_action(move |action, index| recorded.borrow_mut().push((action, index)));
-    let original = row_point(&window, 1);
-    assert!(original.y < 60., "closed drawer consumed queue space");
-    click(&window, "Open network browser");
-    assert!(window.get_network_open());
-    window.set_network_location("smb://nas/music/".into());
-    window.set_network_rows(ModelRc::new(VecModel::from(vec![
-        NetworkRow {
-            name: "Album".into(),
-            folder: true,
-        },
-        NetworkRow {
-            name: "Song.mp3".into(),
-            folder: false,
-        },
-    ])));
-    mock_elapsed_time(Duration::from_millis(100));
-    let target = row_point(&window, 1);
-    for (index, name) in ["Album", "Song.mp3"].iter().enumerate() {
-        let row = ElementHandle::find_by_accessible_label(&window, name)
+    for width in [320., window.get_initial_width(), 520.] {
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(width, window.get_initial_height()));
+        let readout = ElementHandle::find_by_element_id(&window, "PlaylistPanel::readout")
             .next()
             .unwrap();
-        let pos = row.absolute_position();
-        let start = slint::LogicalPosition::new(pos.x + 25., pos.y + 10.);
-        for end in [slint::LogicalPosition::new(-15., target.y), target] {
-            mock_elapsed_time(Duration::from_secs(1));
-            pointer(&window, start, "move");
-            pointer(&window, start, "down");
-            pointer(&window, end, "move");
-            pointer(&window, end, "up");
+        let height = readout.size().height;
+        let open = ElementHandle::find_by_accessible_label(&window, "Open files")
+            .next()
+            .unwrap();
+        let bottom = window.get_initial_height() - open.absolute_position().y - open.size().height;
+        assert!((14.0..=18.0).contains(&bottom), "footer padding: {bottom}");
+        let gap = open.absolute_position().y - readout.absolute_position().y - height;
+        assert!(
+            (0.0..=8.0).contains(&gap),
+            "unused space above the footer: {gap}"
+        );
+        for (pending, label) in [
+            (0, "Analyze all library tracks"),
+            (1024, "Cancel library analysis"),
+            (50_000, "Cancel library analysis"),
+        ] {
+            window.set_analysis_pending(pending);
+            let mut right = 0.;
+            for action in ["Open files", "Toggle library search", label] {
+                let button = ElementHandle::find_by_accessible_label(&window, action)
+                    .next()
+                    .unwrap();
+                assert_eq!(button.absolute_position().y, open.absolute_position().y);
+                assert!(button.absolute_position().x >= right);
+                right = button.absolute_position().x + button.size().width;
+            }
+            assert!(
+                width - right >= 120.,
+                "reserve space for duration and progress"
+            );
         }
-        assert_eq!(calls.borrow().len(), index + 1);
-        assert_eq!(calls.borrow()[index], (NetworkAction::Add, index as i32));
+        click(&window, "Toggle library search");
+        assert!(readout.size().height <= height - 28.);
+        click(&window, "Toggle library search");
+        assert_eq!(readout.size().height, height);
     }
-    click(&window, "Import current folder");
-    assert_eq!(
-        calls.borrow().last(),
-        Some(&(NetworkAction::ImportFolder, -1))
-    );
-    click(&window, "Close network browser");
-    assert!(!window.get_network_open());
-    assert_eq!(row_point(&window, 1), original);
 }

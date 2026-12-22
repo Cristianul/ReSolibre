@@ -124,14 +124,14 @@ fn native_preview() {
     ])));
     window.set_eq_store_busy(false);
     let cases = [
-        ("green-compact", 0, false, 800.0),
-        ("green-equalizer", 2, false, 800.0),
-        ("spectrum-equalizer", 2, true, 800.0),
-        ("minimum-equalizer", 2, true, 760.0),
-        ("minimum-long-title", 0, true, 760.0),
-        ("minimum-empty", 0, false, 760.0),
-        ("minimum-error", 0, false, 760.0),
-        ("preset-name", 2, false, 800.0),
+        ("green-compact", 0, false, 660.0),
+        ("green-equalizer", 2, false, 660.0),
+        ("spectrum-equalizer", 2, true, 660.0),
+        ("minimum-equalizer", 2, true, 632.0),
+        ("minimum-long-title", 0, true, 632.0),
+        ("minimum-empty", 0, false, 632.0),
+        ("minimum-error", 0, false, 632.0),
+        ("preset-name", 2, false, 660.0),
     ];
     let timer = slint::Timer::default();
     let resize_timer = slint::Timer::default();
@@ -317,7 +317,7 @@ fn keyboard_controls_and_scaled_layout_remain_usable() {
     window.set_track_title("Long Unicode filename — 音楽 — ".repeat(15).into());
     window.show().unwrap();
     window.window().set_size(slint::LogicalSize::new(
-        760.0,
+        632.0,
         window.invoke_window_height_for_eq(false),
     ));
     window
@@ -341,12 +341,12 @@ fn keyboard_controls_and_scaled_layout_remain_usable() {
     volume.mock_single_click(slint::platform::PointerEventButton::Left);
     send_key(&window, slint::platform::Key::RightArrow);
     assert_eq!(*observed.borrow(), 5.0);
-    assert!(volume.absolute_position().x + volume.size().width <= 760.0);
+    assert!(volume.absolute_position().x + volume.size().width <= 632.0);
     for label in ["Shuffle off", "Repeat off", "Mix off"] {
         let control = ElementHandle::find_by_accessible_label(&window, label)
             .next()
             .unwrap();
-        assert!(control.absolute_position().x + control.size().width <= 760.0);
+        assert!(control.absolute_position().x + control.size().width <= 632.0);
         assert!(
             control.absolute_position().y + control.size().height
                 <= window.invoke_window_height_for_eq(false)
@@ -359,7 +359,7 @@ fn keyboard_controls_and_scaled_layout_remain_usable() {
 }
 
 /// Dispatches a complete keyboard press/release through Slint's public window API.
-pub(super) fn send_key(window: &PlayerWindow, key: slint::platform::Key) {
+pub(super) fn send_key(window: &impl ComponentHandle, key: slint::platform::Key) {
     let text: slint::SharedString = key.into();
     window
         .window()
@@ -488,9 +488,9 @@ fn mode_controls_use_confirmed_state_and_callbacks() {
     assert_eq!(window.get_repeat_mode(), RepeatState::One);
 }
 
-/// Checks the rendered Back LED inside its button, independent of other yellow indicators.
-fn assert_back_light(window: &PlayerWindow, lit: bool) {
-    let button = ElementHandle::find_by_accessible_label(window, "Previous track")
+/// Count the shared yellow indicator only inside the named control, at the actual display scale.
+pub(crate) fn yellow_indicator_pixels(window: &PlayerWindow, label: &str) -> usize {
+    let button = ElementHandle::find_by_accessible_label(window, label)
         .next()
         .unwrap();
     let position = button.absolute_position();
@@ -507,7 +507,16 @@ fn assert_back_light(window: &PlayerWindow, lit: bool) {
             }
         }
     }
-    assert_eq!(yellow_pixels > 0, lit, "Back LED visibility");
+    yellow_pixels
+}
+
+/// Check the Back LED independently of TRIM and the seek timeline.
+fn assert_back_light(window: &PlayerWindow, lit: bool) {
+    assert_eq!(
+        yellow_indicator_pixels(window, "Previous track") > 0,
+        lit,
+        "Back LED visibility"
+    );
 }
 
 /// Exercises real mode bindings, paused history and panel changes against native playback.
@@ -615,7 +624,7 @@ fn equalizer_controls_keep_focus_and_confirmed_gains() {
     window.set_eq_expanded(true);
     window.show().unwrap();
     window.window().set_size(slint::LogicalSize::new(
-        760.0,
+        632.0,
         window.invoke_window_height_for_eq(true),
     ));
     window
@@ -647,7 +656,7 @@ fn equalizer_controls_keep_focus_and_confirmed_gains() {
     let preamp = ElementHandle::find_by_accessible_label(&window, "EQ preamp")
         .next()
         .unwrap();
-    assert!(preamp.absolute_position().x + preamp.size().width <= 760.0);
+    assert!(preamp.absolute_position().x + preamp.size().width <= 632.0);
 }
 
 /// Runs EQ edits, explicit Save/Load and exclusive panels through the native session and private storage.
@@ -787,7 +796,7 @@ fn preamp_uses_symmetric_core_limits() {
     window.show().unwrap();
     window
         .window()
-        .set_size(slint::LogicalSize::new(800.0, 516.0));
+        .set_size(slint::LogicalSize::new(660.0, 424.0));
     let observed = Rc::new(RefCell::new(99.0));
     let target = Rc::clone(&observed);
     window.on_eq_gain(move |gain| *target.borrow_mut() = gain);
@@ -888,7 +897,7 @@ fn equalizer_drag_follows_pointer_and_ends_cleanly() {
         "EQ 31.25", "EQ 62.5", "EQ 125", "EQ 250", "EQ 500", "EQ 1k", "EQ 2k", "EQ 4k", "EQ 8k",
         "EQ 16k",
     ];
-    for width in [760.0, 1060.0] {
+    for width in [632.0, 1060.0] {
         window.window().set_size(slint::LogicalSize::new(
             width,
             window.invoke_window_height_for_eq(true),
@@ -1253,7 +1262,7 @@ fn network_dialog_preserves_local_state() {
 
 /// Capture only the generated guest fixture when the isolated preview harness requests it.
 #[cfg(target_os = "linux")]
-fn network_preview(window: &PlaylistWindow, name: &str) {
+fn network_preview(window: &impl ComponentHandle, name: &str) {
     let Some(directory) = std::env::var_os("RESOUL_PREVIEW_DIR") else {
         return;
     };
@@ -1266,6 +1275,36 @@ fn network_preview(window: &PlaylistWindow, name: &str) {
         image::ColorType::Rgba8,
     )
     .unwrap();
+}
+
+/// Send a captured drag beyond the picker, ending inside the real Library queue.
+#[cfg(target_os = "linux")]
+fn drag_album(picker: &MusicPicker, library: &PlaylistWindow) {
+    use slint::winit_030::WinitWindowAccessor;
+    let row = ElementHandle::find_by_accessible_label(picker, "Album")
+        .next()
+        .unwrap();
+    let position = row.absolute_position();
+    let start = slint::LogicalPosition::new(position.x + 30., position.y + 10.);
+    let origin = picker
+        .window()
+        .with_winit_window(|native| native.inner_position())
+        .unwrap()
+        .unwrap();
+    let target = library.window().position();
+    let scale = picker.window().scale_factor();
+    let end = slint::LogicalPosition::new(
+        (target.x - origin.x + 80) as f32 / scale,
+        (target.y - origin.y + 100) as f32 / scale,
+    );
+    pointer(picker, start, "move");
+    pointer(picker, start, "down");
+    pointer(picker, end, "move");
+    pointer(picker, end, "up");
+    assert!(
+        picker.get_busy(),
+        "Library must accept a release over the queue"
+    );
 }
 
 /// Drive real compiled controls through a generated guest track on the private loopback server.
@@ -1281,6 +1320,39 @@ fn native_network_journey() {
     assert!(port > 1024);
     crate::window_snap::select_x11().unwrap();
     let main = PlayerWindow::new().unwrap();
+    // A confirmed guest login must retry only its own directory, without another import.
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path().join("profile");
+    let address = format!("smb://127.0.0.1:{port}/music/Album/");
+    crate::picker::music::history::Login {
+        address: address.clone(),
+        account: String::new(),
+        password: String::new(),
+        saved: false,
+        remember: false,
+    }
+    .commit(&directory, &address)
+    .unwrap();
+    let retry = crate::picker::music::Explorer::reconnect(
+        &main,
+        (1, 2),
+        format!("{address}Disc/First.wav").into(),
+        Some(directory),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some((choice, _)) = retry.poll() {
+            assert!(matches!(
+                choice,
+                crate::picker::music::Choice::Resume((1, 2), _)
+            ));
+            break;
+        }
+        assert!(Instant::now() < deadline && !retry.window.window().is_visible());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(retry);
     let session = Session::start(AudioOutput::Silent).unwrap();
     let controller = Rc::new(RefCell::new(presentation::Controller::new(session)));
     presentation::connect(&main, &controller);
@@ -1364,73 +1436,174 @@ fn native_network_journey() {
                 9 => {
                     let library = host.borrow().test_window();
                     network_preview(&library, "closed");
-                    click(&library, "Open network browser");
+                    click(&library, "Open files");
                     step += 1;
                 }
                 10 => {
-                    let library = host.borrow().test_window();
-                    assert!(library.get_network_open());
-                    for key in format!("smb://127.0.0.1:{port}/music/").chars() {
+                    let picker = controller.borrow().test_picker();
+                    assert!(picker.window().is_visible());
+                    network_preview(&picker, "path");
+                    click(&picker, "Network");
+                    step += 1;
+                }
+                11 => {
+                    let picker = controller.borrow().test_picker();
+                    click(&picker, "SFTP");
+                    assert_eq!(picker.get_path(), "sftp://");
+                    click(&picker, "SMB");
+                    for key in format!("127.0.0.1:{port}/music/").chars() {
                         let text: slint::SharedString = key.to_string().into();
-                        library
+                        picker
                             .window()
                             .dispatch_event(slint::platform::WindowEvent::KeyPressed {
                                 text: text.clone(),
                             });
-                        library
+                        picker
                             .window()
                             .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
                     }
-                    network_preview(&library, "login");
-                    click(&library, "Browse network folder");
+                    assert_eq!(picker.get_path(), format!("smb://127.0.0.1:{port}/music/"));
+                    network_preview(&picker, "login");
+                    click(&picker, "Connect");
                     step += 1;
                 }
-                11 if !window.get_network_location().is_empty() => {
+                12 if !controller.borrow().test_picker().get_busy() => {
+                    let picker = controller.borrow().test_picker();
+                    assert!(picker.get_error().is_empty(), "{}", picker.get_error());
+                    network_preview(&picker, "listing");
+                    click(&picker, "Album");
+                    step += 1;
+                }
+                13 if !controller.borrow().test_picker().get_busy() => {
+                    let picker = controller.borrow().test_picker();
+                    assert!(picker.get_location().ends_with("/Album/"));
+                    network_preview(&picker, "album");
+                    assert_eq!(picker.get_count(), 0);
+                    click(&picker, "Open");
+                    step += 1;
+                }
+                14 if window.get_tracks().row_count() == 2 => {
+                    assert!(!window.get_playing() && !window.get_drop_menu());
                     let library = host.borrow().test_window();
-                    network_preview(&library, "listing");
-                    let entry = ElementHandle::find_by_accessible_label(&library, "Album")
-                        .next()
-                        .unwrap();
-                    let position = entry.absolute_position();
-                    let start = slint::LogicalPosition::new(position.x + 35., position.y + 10.);
-                    let end = slint::LogicalPosition::new(start.x, 300.);
-                    pointer(&library, start, "move");
-                    pointer(&library, start, "down");
-                    pointer(&library, end, "move");
-                    network_preview(&library, "drop");
-                    pointer(&library, end, "up");
+                    click(&library, "Open files");
+                    let picker = controller.borrow().test_picker();
+                    picker
+                        .window()
+                        .set_position(slint::PhysicalPosition::new(40, 100));
+                    library
+                        .window()
+                        .set_position(slint::PhysicalPosition::new(920, 100));
+                    picker.invoke_browse(format!("smb://127.0.0.1:{port}/music/Album/").into());
                     step += 1;
                 }
-                12 if window.get_tracks().row_count() == 2 => {
-                    assert!(!window.get_playing());
-                    let library = host.borrow().test_window();
-                    library.invoke_network_action(NetworkAction::Open, 0);
+                15 if !controller.borrow().test_picker().get_busy() => {
+                    let picker = controller.borrow().test_picker();
+                    click(&picker, "Parent folder");
                     step += 1;
                 }
-                13 if window.get_network_location().ends_with("/Album/") => {
-                    let library = host.borrow().test_window();
-                    network_preview(&library, "album");
-                    click(&library, "Import current folder");
+                16 if !controller.borrow().test_picker().get_busy() => {
+                    let picker = controller.borrow().test_picker();
+                    assert!(picker.get_location().ends_with("/music/"));
+                    drag_album(&picker, &host.borrow().test_window());
                     step += 1;
                 }
-                14 if window.get_drop_menu() => {
+                17 if window.get_drop_menu() => {
                     let library = host.borrow().test_window();
                     assert!(library.get_drop_menu());
                     library.invoke_drop_choice(-1);
-                    host.borrow().refresh(&window);
                     assert_eq!(window.get_tracks().row_count(), 2);
-                    click(&library, "Parent folder");
                     step += 1;
                 }
-                15 if window.get_network_location().ends_with("/music/") => {
+                18 => {
                     let library = host.borrow().test_window();
-                    click(&library, "Close network browser");
+                    click(&library, "Open files");
+                    let picker = controller.borrow().test_picker();
+                    picker.invoke_browse(format!("smb://127.0.0.1:{port}/music/").into());
+                    step += 1;
+                }
+                19 if !controller.borrow().test_picker().get_busy() => {
+                    let picker = controller.borrow().test_picker();
+                    assert!(picker.get_error().is_empty(), "{}", picker.get_error());
+                    click(&picker, "Album");
+                    step += 1;
+                }
+                20 if !controller.borrow().test_picker().get_busy() => {
+                    let picker = controller.borrow().test_picker();
+                    let index = picker
+                        .get_rows()
+                        .iter()
+                        .position(|row| row.name == "Disc")
+                        .unwrap();
+                    picker.invoke_select(index as i32, false, false);
+                    click(&picker, "Open");
+                    step += 1;
+                }
+                21 if window.get_drop_menu() => {
+                    let library = host.borrow().test_window();
+                    assert!(library.get_drop_menu());
+                    assert_eq!(window.get_tracks().row_count(), 2);
+                    library.invoke_drop_choice(0);
+                }
+                21 if window.get_tracks().row_count() == 3 => {
+                    assert!(!window.get_playing() && !window.get_drop_menu());
+                    let library = host.borrow().test_window();
+                    network_preview(&library, "imported");
                     library.invoke_select_track(window.get_tracks().row_data(0).unwrap().id);
                     step += 1;
                 }
-                16 if window.get_playing() => {
+                22 if window.get_playing() => {
                     assert!(controller.borrow().snapshot().network);
                     assert_eq!(window.get_track_title(), "First.wav");
+                    click(&window, "Stop");
+                    step += 1;
+                }
+                23 if window.get_state_label().starts_with("Stopped") => {
+                    let library = host.borrow().test_window();
+                    click(&library, "Open files");
+                    let picker = controller.borrow().test_picker();
+                    picker.invoke_browse(format!("smb://127.0.0.1:{port}/music/").into());
+                    step += 1;
+                }
+                24 if !controller.borrow().test_picker().get_busy() => {
+                    let picker = controller.borrow().test_picker();
+                    assert!(picker.get_error().is_empty(), "{}", picker.get_error());
+                    let index = picker
+                        .get_rows()
+                        .iter()
+                        .position(|row| row.name == "Index")
+                        .unwrap();
+                    picker.invoke_select(index as i32, false, false);
+                    click(&picker, "Open");
+                    step += 1;
+                }
+                25 if window.get_drop_menu() => {
+                    let library = host.borrow().test_window();
+                    assert_eq!(window.get_tracks().row_count(), 3);
+                    click(&library, "Replace library");
+                }
+                25 if window.get_tracks().row_count() == 2 && !window.get_analysis_busy() => {
+                    let library = host.borrow().test_window();
+                    library.set_search_query("test album".into());
+                    assert_eq!(library.get_visible_tracks().row_count(), 1);
+                    let pulse = library.get_visible_tracks().row_data(0).unwrap();
+                    assert_eq!(pulse.title, "Loopback – Heartbeat");
+                    assert_eq!(pulse.duration, "00:12");
+                    assert_eq!(
+                        library
+                            .invoke_analysis_state(library.get_analysis_states(), pulse.id.clone()),
+                        3
+                    );
+                    library.invoke_select_track(pulse.id);
+                    step += 1;
+                }
+                26 if window.get_playing()
+                    && !window.get_analysis_busy()
+                    && window.get_technical_info().contains("120.0 BPM") =>
+                {
+                    assert_eq!(window.get_duration_label(), "0:12");
+                    let library = host.borrow().test_window();
+                    network_preview(&library, "indexed");
+                    network_preview(&window, "tempo");
                     host.borrow_mut().close();
                     controller.borrow_mut().close();
                     step += 1;

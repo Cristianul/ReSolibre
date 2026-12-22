@@ -16,7 +16,7 @@ Named playlists/catalog, M3U, credentials, playback position/history or
 Desktop automatically preserves volume, ordered queue (including duplicate
 occurrences), selection, Shuffle/Repeat and active EQ: all ten gains,
 manual preamp/bypass, TRIM/FADE/MIX, theme, EQ/Library visibility and [media settings](system-media.md). Restart never opens media or plays. Explicit Play starts the retained track from zero.
-[Imported network addresses](network-playback.md) require explicit reconnection after restart. Logins are never stored.
+[Imported network addresses](network-playback.md) reconnect on Play. Logins stay separate.
 Missing references remain; playback revalidates them read-only. Empty queues/mute
 are saved. [Metadata](track-metadata.md) restores separately in a background batch.
 [Processing bounds](playback-edges.md) are recomputed, never persisted.
@@ -57,15 +57,15 @@ ACLs, a distinct session header and UTF-16 paths; Unix sessions are not imported
 Windows wire bounds allow twice the native encoded path bytes.
 `session-v1.bin` holds v5 (v1–v4: tray and sharing on; v1–v3: MIX off; v1/v2: Green, panels visible; v1: processing off) and
 length-prefixed raw paths, separately from portable named EQ presets.
-Bounds: 1024 occurrences, 4096 bytes/path, 1 MiB total paths, 1,052,807-byte file.
+Up to 50,000 entries, 4096 bytes/path, 32 MiB of paths plus framing.
 Decode rejects NULs, local relative paths, malformed network references, invalid selections/modes, nonfinite/out-of-range
 gains, unknown fields/versions and trailing bytes before accepting any state.
 
 Unix transactions use mode 0600, atomic rename, file and directory sync.
 Windows flushes file data and uses write-through replacement; see [native setup](../../development/windows-native.md).
 App directories are created with mode 0700. No music-file writes or network I/O.
-A held `session.lock` lease prevents two live instances from overwriting each
-other's session; another window works without restoring/saving and shows a warning.
+Relaunch shows the current player. If another writer holds `session.lock`,
+startup warns and skips restore and saving.
 [Reset](profile-reset.md) adds a shared profile-use lease, retained on load errors.
 The final owner unlocks explicitly; transient fork/exec copies cannot retain the lease.
 Corrupt, unknown or unreadable state disables saving for that run, preserves the

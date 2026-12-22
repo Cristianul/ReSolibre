@@ -1,243 +1,133 @@
-//! Single browser job per controller. Closing cancels and invalidates outstanding results.
+//! Translate a confirmed explorer choice to the same commands as local drops and playback.
 
 use super::{Controller, PlayerWindow};
-use crate::{NetworkAction, NetworkRow};
-use resolibre_audio::network::{Directory, Listing, NetworkImport, NetworkTrack};
+use crate::picker::music::{Choice, Explorer};
+use resolibre_audio::network::NetworkImport;
 use resolibre_audio::session::Command;
-use slint::{ComponentHandle, ModelRc, VecModel};
-use std::cell::RefCell;
-use std::rc::Rc;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-use std::thread::{self, JoinHandle};
+#[cfg(test)]
+use slint::ComponentHandle;
 
 pub(super) enum DropBatch {
     Local(Vec<std::path::PathBuf>),
     Network(NetworkImport),
 }
 
-enum Completion {
-    Listed(Listing),
-    Imported(NetworkImport),
-}
-
-struct Job {
-    cancel: Arc<AtomicBool>,
-    worker: JoinHandle<Result<Completion, &'static str>>,
-}
-
-#[derive(Default)]
-pub(super) struct Browser {
-    listing: Option<Listing>,
-    job: Option<Job>,
-}
-
-impl Browser {
-    /// Start exactly one bounded listing or recursive import, never on the UI thread.
-    fn start(
-        &mut self,
-        window: &PlayerWindow,
-        folder: Directory,
-        recursive: bool,
-    ) -> Result<(), &'static str> {
-        if self.job.is_some() {
-            return Err("Wait for the current network request");
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        let observed = cancel.clone();
-        let worker = thread::Builder::new()
-            .name("network-library".into())
-            .spawn(move || {
-                if recursive {
-                    folder.expand(&observed).map(Completion::Imported)
-                } else {
-                    folder.list(&observed).map(Completion::Listed)
-                }
-            })
-            .map_err(|_| "Cannot start network browser")?;
-        self.job = Some(Job { worker, cancel });
-        window.set_network_busy(true);
-        window.set_network_message(
-            if recursive {
-                "Reading folders…"
-            } else {
-                "Connecting…"
-            }
-            .into(),
-        );
-        Ok(())
-    }
-
-    /// Drop all browser credentials immediately and retire any stale completion during polling.
-    pub(super) fn cancel(&mut self) {
-        self.listing = None;
-        if let Some(job) = &self.job {
-            job.cancel.store(true, Ordering::Release);
-        }
-    }
-
-    /// Join only after the network helper and its I/O have finished.
-    pub(super) fn finished(&mut self) -> bool {
-        if self
-            .job
-            .as_ref()
-            .is_some_and(|job| !job.worker.is_finished())
-        {
-            return false;
-        }
-        if let Some(job) = self.job.take() {
-            let _ = job.worker.join();
-        }
-        true
-    }
-}
-
-impl Drop for Browser {
-    /// Ensure exceptional window destruction also reaps the private reader.
-    fn drop(&mut self) {
-        self.cancel();
-        if let Some(job) = self.job.take() {
-            let _ = job.worker.join();
-        }
-    }
-}
-
 impl Controller {
-    /// Keep a stale directory completion from replacing newer user intent after close.
-    pub(super) fn poll_browser(&mut self, window: &PlayerWindow) {
-        if self
-            .browser
-            .job
-            .as_ref()
-            .is_none_or(|job| !job.worker.is_finished())
+    /// Open one shared explorer from either host, excluding overlapping scans and preset transfers.
+    pub(super) fn pick(&mut self, window: &PlayerWindow, append: bool) {
+        if self.preset_picker.is_some()
+            || self.picker.is_some()
+            || self.close_started.is_some()
+            || self.restoring()
+            || !self.imports.reserve()
         {
             return;
         }
-        let Some(job) = self.browser.job.take() else {
-            return;
-        };
-        let result = job.worker.join().unwrap_or(Err("Network browser stopped"));
-        window.set_network_busy(false);
-        window.set_network_message("".into());
-        if job.cancel.load(Ordering::Acquire) {
-            return;
-        }
-        match result {
-            Ok(Completion::Listed(listing)) => {
-                let rows = listing
-                    .entries
-                    .iter()
-                    .map(|(name, folder)| NetworkRow {
-                        name: name.as_str().into(),
-                        folder: *folder,
-                    })
-                    .collect::<Vec<_>>();
-                window.set_network_rows(ModelRc::new(VecModel::from(rows)));
-                window.set_network_location(listing.folder.address().into());
-                window.set_network_up(listing.folder.parent().is_some());
-                self.browser.listing = Some(listing);
+        match Explorer::show(window, append) {
+            Ok(picker) => {
+                self.picker = Some(picker);
+                window.set_picking(true);
             }
-            Ok(Completion::Imported(batch)) => self.offer_network(window, batch),
-            Err(error) => {
-                eprintln!("warn: {error}");
-                window.set_network_message(error.into());
+            Err(message) => {
+                self.imports.finish();
+                self.local_error = Some(message.into());
+                window.set_error_message(message.into());
             }
         }
     }
 
-    /// Use the same Add/Replace confirmation as native drops. Never overwrite another batch.
-    fn offer_network(&mut self, window: &PlayerWindow, batch: NetworkImport) {
-        if !self.imports.reserve() {
-            window.set_network_message("Finish the current import first".into());
-            return;
-        }
-        self.offer_drop(window, DropBatch::Network(batch), true, (20., 180.));
-    }
-
-    /// Resolve a row only against the listing that produced it and the matching login.
-    fn browse_action(
+    /// Offer the pending occurrence once. Cancelling leaves the restored Library offline.
+    pub(super) fn offer_reconnect(
         &mut self,
         window: &PlayerWindow,
-        action: NetworkAction,
-        index: i32,
-    ) -> Result<(), &'static str> {
-        use NetworkAction::*;
-        if matches!(action, Close | Change) {
-            self.browser.cancel();
-            window.set_network_rows(ModelRc::default());
-            window.set_network_location("".into());
-            window.set_network_message("".into());
-            return Ok(());
-        }
-        if self.browser.job.is_some() || self.imports.reserved() {
-            return Ok(());
-        }
-        let Some(listing) = &self.browser.listing else {
-            return Ok(());
+        snapshot: &resolibre_audio::session::Snapshot,
+    ) {
+        let Some(request) = snapshot.reconnect else {
+            return;
         };
-        let folder = listing.folder.clone();
-        window.set_network_message("".into());
-        match action {
-            Up => {
-                if let Some(parent) = folder.parent() {
-                    self.browser.start(window, parent, false)?;
-                }
-            }
-            ImportFolder => self.browser.start(window, folder, true)?,
-            Reconnect => self.submit(window, Command::Reconnect(folder)),
-            Add | Open => {
-                let Some((name, directory)) = listing.entries.get(index as usize) else {
-                    return Ok(());
-                };
-                if *directory {
-                    self.browser
-                        .start(window, folder.child(name)?, action == Add)?;
-                } else if action == Add {
-                    self.offer_network(window, folder.file(name)?);
-                } else {
-                    self.submit(window, Command::OpenNetwork(folder.play(name)?));
-                }
-            }
-            Close | Change => {}
+        if self.offered_reconnect == Some(request)
+            || self.picker.is_some()
+            || self.restoring()
+            || window.get_in_tray()
+            || self.preset_picker.is_some()
+        {
+            return;
         }
-        Ok(())
+        let Some(path) = snapshot
+            .current
+            .and_then(|index| snapshot.saved.paths.get(index))
+        else {
+            return;
+        };
+        if !self.imports.reserve() {
+            return;
+        }
+        self.offered_reconnect = Some(request);
+        let profile = self
+            .storage
+            .as_ref()
+            .and_then(|store| store.network_profile());
+        match Explorer::reconnect(window, request, path.clone(), profile) {
+            Ok(picker) => {
+                self.picker = Some(picker);
+                window.set_picking(true);
+            }
+            Err(message) => {
+                self.imports.finish();
+                self.local_error = Some(message.into());
+            }
+        }
     }
-}
 
-/// Keep Slint callbacks free of I/O and avoid retaining a host after destruction.
-pub(super) fn connect(window: &PlayerWindow, controller: &Rc<RefCell<Controller>>) {
-    let owner = Rc::downgrade(controller);
-    let weak = window.as_weak();
-    window.on_network_connect(move |address, user, password, play| {
-        let (Some(window), Some(owner)) = (weak.upgrade(), owner.upgrade()) else {
-            return;
-        };
-        let mut controller = owner.borrow_mut();
-        if controller.browser.job.is_some() || controller.imports.reserved() {
+    /// Keep a cancelled worker owned through shutdown. Never dispatch an obsolete selection.
+    pub(super) fn poll_picker(&mut self, window: &PlayerWindow) {
+        let Some(picker) = &self.picker else { return };
+        if window.get_in_tray() {
+            picker.window.invoke_cancel();
+        }
+        let selection = picker.poll();
+        if !picker.finished() {
             return;
         }
-        window.set_network_message("".into());
-        let result = if play {
-            NetworkTrack::new(&address, &user, &password)
-                .map(|track| controller.submit(&window, Command::OpenNetwork(track)))
-        } else {
-            Directory::new(&address, &user, &password)
-                .and_then(|folder| controller.browser.start(&window, folder, false))
-        };
-        if let Err(message) = result {
-            window.set_network_message(message.into());
+        let append = picker.append;
+        self.picker = None;
+        self.imports.finish();
+        window.set_picking(false);
+        if self.close_started.is_some() {
+            return;
         }
-    });
-    let owner = Rc::downgrade(controller);
-    let weak = window.as_weak();
-    window.on_network_action(move |action, index| {
-        let (Some(window), Some(owner)) = (weak.upgrade(), owner.upgrade()) else {
+        let Some((choice, offer)) = selection else {
             return;
         };
-        if let Err(error) = owner.borrow_mut().browse_action(&window, action, index) {
-            window.set_network_message(error.into());
+        let command = match choice {
+            Choice::Files(paths) | Choice::Folder(paths) if offer => {
+                self.offer_selection(window, DropBatch::Local(paths));
+                return;
+            }
+            Choice::Network(batch) => {
+                self.offer_selection(window, DropBatch::Network(batch));
+                return;
+            }
+            Choice::Folder(paths) => Command::ImportFolder(paths),
+            Choice::Files(paths) if append => Command::Add(paths),
+            Choice::Files(paths) => Command::Open(paths),
+            Choice::Preview(track) => Command::OpenNetwork(track),
+            Choice::Reconnect(folder) => Command::Reconnect(folder),
+            Choice::Resume(request, folder) => Command::ResumeNetwork { request, folder },
+        };
+        self.submit(window, command);
+    }
+
+    /// An explicit Add or cross-window drop offers the existing replacement decision.
+    fn offer_selection(&mut self, window: &PlayerWindow, batch: DropBatch) {
+        if self.imports.reserve() {
+            self.offer_drop(window, batch, true, (20., 180.));
         }
-    });
+    }
+
+    /// Expose the real chooser only to compiled UI tests.
+    #[cfg(test)]
+    pub(crate) fn test_picker(&self) -> crate::MusicPicker {
+        self.picker.as_ref().unwrap().window.clone_strong()
+    }
 }

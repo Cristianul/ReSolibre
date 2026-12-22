@@ -2,6 +2,7 @@
 
 use crate::{PlayerWindow, PlaylistWindow};
 use slint::ComponentHandle;
+use slint::Model as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -22,6 +23,28 @@ pub struct PlaylistHost {
 }
 
 impl PlaylistHost {
+    /// Accept a drag only over the visible queue, converting physical coordinates at its own DPI.
+    fn contains_queue_point(&self, x: f32, y: f32) -> bool {
+        let Some(library) = &self.window else {
+            return false;
+        };
+        let surface = library.window();
+        if !self.visible
+            || surface.is_minimized()
+            || crate::window_snap::supported(surface) != Some(true)
+        {
+            return false;
+        }
+        let position = surface.position();
+        let scale = surface.scale_factor();
+        let local_x = (x - position.x as f32) / scale;
+        let local_y = (y - position.y as f32) / scale;
+        let width = surface.size().width as f32 / scale;
+        (10.0..width - 10.0).contains(&local_x)
+            && (library.get_queue_top()..library.get_queue_top() + library.get_queue_height())
+                .contains(&local_y)
+    }
+
     /// Defers startup placement until the main window has a compositor-assigned position.
     #[cfg(test)]
     pub fn ready_to_show(&self, main: &PlayerWindow) -> bool {
@@ -38,27 +61,23 @@ impl PlaylistHost {
         }
         let window = new_window().map_err(|_| "Cannot create library window")?;
         let weak = main.as_weak();
-        window.on_network_connect(move |address, user, password, play| {
-            if let Some(main) = weak.upgrade() {
-                main.invoke_network_connect(address, user, password, play);
-            }
-        });
-        let weak = main.as_weak();
-        window.on_network_action(move |action, index| {
-            if let Some(main) = weak.upgrade() {
-                main.invoke_network_action(action, index);
-            }
-        });
-        let weak = main.as_weak();
         window.on_open_files(move || {
             if let Some(main) = weak.upgrade() {
                 main.invoke_open_files();
             }
         });
         let weak = main.as_weak();
+        let library = window.as_weak();
         window.on_analyze_track(move |id| {
             if let Some(main) = weak.upgrade() {
-                main.invoke_analyze_track(id);
+                if let Some(library) = library.upgrade()
+                    && library.get_selected_ids().row_count() > 1
+                    && library.invoke_contains_id(library.get_selected_ids(), id.clone())
+                {
+                    main.invoke_edit_selection(library.get_selected_ids(), false);
+                } else {
+                    main.invoke_analyze_track(id);
+                }
             }
         });
         let weak = main.as_weak();
@@ -86,9 +105,17 @@ impl PlaylistHost {
             }
         });
         let weak = main.as_weak();
+        let library = window.as_weak();
         window.on_remove_track(move |id| {
             if let Some(main) = weak.upgrade() {
-                main.invoke_remove_track(id);
+                if let Some(library) = library.upgrade()
+                    && library.get_selected_ids().row_count() > 1
+                    && library.invoke_contains_id(library.get_selected_ids(), id.clone())
+                {
+                    main.invoke_edit_selection(library.get_selected_ids(), true);
+                } else {
+                    main.invoke_remove_track(id);
+                }
             }
         });
         let weak = main.as_weak();
@@ -160,7 +187,7 @@ impl PlaylistHost {
         if !self.startup_sized {
             let height = main.invoke_window_height_for_eq(main.get_eq_expanded());
             main.window()
-                .set_size(slint::LogicalSize::new(800.0, height));
+                .set_size(slint::LogicalSize::new(main.get_initial_width(), height));
             window.window().set_size(slint::LogicalSize::new(
                 window.get_initial_width(),
                 window.get_initial_height(),
@@ -244,9 +271,6 @@ impl PlaylistHost {
         if let Some(window) = self.window.as_ref() {
             let position = self.snapping.borrow().position(window.window());
             window.invoke_cancel_interaction();
-            if window.get_network_open() {
-                window.invoke_close_browser();
-            }
             window.set_motion_enabled(false);
             window.hide().map_err(|_| "Cannot hide library window")?;
             if self.placement_attempts.get() == 0 || self.saved_position.is_none() {
@@ -297,14 +321,9 @@ impl PlaylistHost {
         window.set_drop_x(main.get_drop_x());
         window.set_drop_y(main.get_drop_y());
         window.set_import_status(main.get_import_status());
-        window.set_network_rows(main.get_network_rows());
-        window.set_network_location(main.get_network_location());
-        window.set_network_message(main.get_network_message());
-        window.set_network_busy(main.get_network_busy());
-        window.set_network_up(main.get_network_up());
         window.set_tracks(main.get_tracks());
         window.set_analysis_states(main.get_analysis_states());
-        window.set_analysis_busy(main.get_analysis_busy());
+        window.set_analysis_pending(main.get_analysis_pending());
         window.set_analysis_summary(main.get_analysis_summary());
         window.set_total_duration(main.get_library_duration());
         window.set_current(main.get_current());
@@ -418,10 +437,22 @@ pub fn connect(
             }
         }
     });
+    let owner = Rc::downgrade(&host);
+    main.on_over_library(move |x, y| {
+        owner
+            .upgrade()
+            .is_some_and(|host| host.borrow().contains_queue_point(x, y))
+    });
     let weak = main.as_weak();
     let owner = Rc::downgrade(&host);
     main.on_analyze_selection(move || {
         if let (Some(main), Some(host)) = (weak.upgrade(), owner.upgrade()) {
+            if let Some(library) = host.borrow().window.as_ref()
+                && library.get_selected_ids().row_count() > 1
+            {
+                main.invoke_edit_selection(library.get_selected_ids(), false);
+                return;
+            }
             let selected = host
                 .borrow()
                 .window

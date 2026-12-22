@@ -1,11 +1,16 @@
-//! Explicit, read-only remote references. Only imported addresses survive a restart.
+//! Explicit, read-only remote references. Server roots are navigation-only for SMB.
 
 use super::{NetworkTrack, Source};
-use crate::session::validate_selection;
+use crate::session::{
+    MAX_SCAN_BYTES, MAX_SCAN_ENTRIES, MAX_SELECTION_BYTES, PATH_LIMIT, TRACK_LIMIT,
+    validate_selection,
+};
+use resolibre_core::queue::MAX_QUEUE_ITEMS;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
 
@@ -14,7 +19,7 @@ const FAILED: &str = "Cannot list this folder. Check access, address and server 
 
 #[derive(Clone)]
 pub struct Directory {
-    address: String,
+    address: Arc<str>,
     login: Arc<(String, String)>,
 }
 
@@ -31,7 +36,7 @@ pub struct NetworkImport {
 /// Recognize the reserved wire prefixes without resolving any local or remote path.
 pub fn is_remote(path: &Path) -> bool {
     path.to_str().is_some_and(|text| {
-        ["smb://", "smb3://", "ftp://", "ftps://"]
+        ["smb://", "smb3://", "ftp://", "ftps://", "sftp://"]
             .iter()
             .any(|prefix| text.starts_with(prefix))
     })
@@ -46,18 +51,21 @@ pub(crate) fn valid_reference(path: &Path) -> bool {
 }
 
 impl Directory {
-    /// Normalize one optional trailing slash and validate the share before retaining a login.
+    /// Normalize one optional trailing slash and validate the destination before retaining a login.
     pub fn new(address: &str, user: &str, password: &str) -> Result<Self, &'static str> {
+        if address.ends_with("//") {
+            return Err(INVALID);
+        }
         let address = address.strip_suffix('/').unwrap_or(address);
         let canonical = format!("{address}/");
         NetworkTrack::request(Self::request_path(&canonical), user, password, "list")?;
         Ok(Self {
-            address: canonical,
+            address: canonical.into(),
             login: Arc::new((user.into(), password.into())),
         })
     }
 
-    /// Keep a slash for the FTP root only. Child paths are always literal.
+    /// Keep a slash for a host root only. Child paths are always literal.
     fn request_path(address: &str) -> &str {
         if address.matches('/').count() == 3 {
             address
@@ -71,7 +79,13 @@ impl Directory {
         &self.address
     }
 
-    /// Move up one component without crossing the share or FTP host.
+    /// An SMB server lists shares but cannot act as an import or reconnect scope.
+    pub fn is_server(&self) -> bool {
+        (self.address.starts_with("smb://") || self.address.starts_with("smb3://"))
+            && self.address.matches('/').count() == 3
+    }
+
+    /// Move up one component without leaving the selected host.
     pub fn parent(&self) -> Option<Self> {
         let (above, _) = self.address.strip_suffix('/')?.rsplit_once('/')?;
         if !above.contains("://") {
@@ -86,7 +100,7 @@ impl Directory {
         )
         .ok()?;
         Some(Self {
-            address,
+            address: address.into(),
             login: self.login.clone(),
         })
     }
@@ -99,7 +113,7 @@ impl Directory {
         let address = format!("{}{name}", self.address);
         NetworkTrack::request(&address, &self.login.0, &self.login.1, "list")?;
         Ok(Self {
-            address: format!("{address}/"),
+            address: format!("{address}/").into(),
             login: self.login.clone(),
         })
     }
@@ -111,8 +125,10 @@ impl Directory {
 
     /// Test an exact prefix ending in slash, never just a matching server name.
     pub(crate) fn contains(&self, path: &Path) -> bool {
-        path.to_str()
-            .is_some_and(|value| value.starts_with(&self.address))
+        !self.is_server()
+            && path
+                .to_str()
+                .is_some_and(|value| value.starts_with(self.address.as_ref()))
     }
 
     /// Bind credentials only to a validated descendant of the directory the user opened.
@@ -133,16 +149,29 @@ impl Directory {
 
     /// Add one validated leaf through the same bounded batch as a recursive import.
     pub fn file(&self, name: &str) -> Result<NetworkImport, &'static str> {
-        self.play(name)?;
+        self.files(&[name.to_owned()])
+    }
+
+    /// Import only literal leaf names, all bound to this directory's original login.
+    pub fn files(&self, names: &[String]) -> Result<NetworkImport, &'static str> {
+        if names.len() > resolibre_core::queue::MAX_QUEUE_ITEMS {
+            return Err(crate::session::TRACK_LIMIT);
+        }
+        let mut paths = Vec::with_capacity(names.len());
+        for name in names {
+            self.play(name)?;
+            paths.push(format!("{}{name}", self.address).into());
+        }
+        validate_selection(&paths)?;
         Ok(NetworkImport {
             folder: self.clone(),
-            paths: vec![format!("{}{name}", self.address).into()],
+            paths,
         })
     }
 
     /// Read one folder. A failed operation never becomes an empty successful listing.
     pub fn list(&self, cancel: &AtomicBool) -> Result<Listing, &'static str> {
-        let entries = self.read(false, cancel)?;
+        let entries = self.read(false, cancel, &AtomicUsize::new(0))?;
         Ok(Listing {
             folder: self.clone(),
             entries,
@@ -151,7 +180,19 @@ impl Directory {
 
     /// Expand a subtree in deterministic order and reject the entire batch on overflow.
     pub fn expand(&self, cancel: &AtomicBool) -> Result<NetworkImport, &'static str> {
-        let entries = self.read(true, cancel)?;
+        self.expand_with_progress(cancel, &AtomicUsize::new(0))
+    }
+
+    /// Publish only validated track counts while keeping the result private until completion.
+    pub fn expand_with_progress(
+        &self,
+        cancel: &AtomicBool,
+        found: &AtomicUsize,
+    ) -> Result<NetworkImport, &'static str> {
+        if self.is_server() {
+            return Err("Choose a shared folder first");
+        }
+        let entries = self.read(true, cancel, found)?;
         if entries.is_empty() {
             return Err("No supported music in this folder");
         }
@@ -171,6 +212,7 @@ impl Directory {
         &self,
         recursive: bool,
         cancel: &AtomicBool,
+        found: &AtomicUsize,
     ) -> Result<Vec<(String, bool)>, &'static str> {
         if cancel.load(Ordering::Acquire) {
             return Err("Cancelled");
@@ -182,22 +224,54 @@ impl Directory {
             &self.login.1,
             mode,
         )?;
-        let source = Source::start(request).map_err(|_| FAILED)?;
-        let end = Instant::now() + Duration::from_secs(if recursive { 45 } else { 12 });
-        let mut header = [0; 8];
-        source
-            .receive_until(&mut header, end, cancel)
-            .map_err(|_| FAILED)?;
-        let size = u64::from_be_bytes(header);
-        if !(2..=10 * 1024 * 1024).contains(&size) {
-            return Err(INVALID);
+        let failure = if self.is_server() {
+            "Cannot list shares. Check login or enter server/share."
+        } else if self.address.starts_with("sftp://") {
+            "SFTP failed. Check the SSH known_hosts entry, login and path."
+        } else {
+            FAILED
+        };
+        let source = Source::start(request).map_err(|_| failure)?;
+        let end = Instant::now() + Duration::from_secs(if recursive { 600 } else { 12 });
+        let mut scan = Scan::default();
+        loop {
+            let deadline = end.min(Instant::now() + Duration::from_secs(20));
+            let receive = |bytes: &mut [u8]| {
+                source
+                    .receive_until(bytes, deadline, cancel)
+                    .map_err(|error| match error.kind() {
+                        std::io::ErrorKind::TimedOut => {
+                            "Folder scan timed out. Check the connection."
+                        }
+                        std::io::ErrorKind::Interrupted => "Cancelled",
+                        _ => failure,
+                    })
+            };
+            let mut header = [0; 8];
+            receive(&mut header)?;
+            let size = u64::from_be_bytes(header);
+            if size == 0 {
+                break;
+            }
+            if size == 1 {
+                return Err("Folder scan limit reached. Choose a smaller folder.");
+            }
+            // One page contains at most 128 names of up to 4096 bytes plus JSON escaping.
+            if size > 2 * 1024 * 1024 {
+                return Err(INVALID);
+            }
+            let mut bytes = vec![0; size as usize];
+            receive(&mut bytes)?;
+            let entries: Vec<(String, bool)> =
+                serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+            scan.add(self, entries, recursive)?;
+            found.store(scan.rows.len(), Ordering::Relaxed);
         }
-        let mut bytes = vec![0; size as usize];
-        source
-            .receive_until(&mut bytes, end, cancel)
-            .map_err(|_| FAILED)?;
-        let entries = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
-        self.validate(entries, recursive)
+        let mut rows: Vec<_> = scan.rows.into_iter().collect();
+        if !recursive {
+            rows.sort_by_key(|(_, folder)| !folder);
+        }
+        Ok(rows)
     }
 
     /// Revalidate helper output before constructing references or showing untrusted text.
@@ -206,12 +280,13 @@ impl Directory {
         entries: Vec<(String, bool)>,
         recursive: bool,
     ) -> Result<Vec<(String, bool)>, &'static str> {
-        if entries.len() > 16384 {
+        if entries.len() > 128 {
             return Err(INVALID);
         }
         let mut rows = Vec::new();
         for (name, folder) in entries {
-            if (!recursive && name.contains('/'))
+            if (self.is_server() && (!folder || name.ends_with('$')))
+                || (!recursive && name.contains('/'))
                 || (recursive && folder)
                 || name
                     .chars()
@@ -225,13 +300,59 @@ impl Directory {
                 if !crate::media_formats::is_candidate(Path::new(&name)) {
                     continue;
                 }
-                self.resolve(Path::new(&format!("{}{name}", self.address)))?;
+                let path = format!("{}{name}", self.address);
+                if !valid_reference(Path::new(&path)) {
+                    return Err(INVALID);
+                }
             }
             rows.push((name, folder));
         }
+
         rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         rows.dedup();
         Ok(rows)
+    }
+}
+
+#[derive(Default)]
+struct Scan {
+    rows: BTreeSet<(String, bool)>,
+    entries: usize,
+    bytes: usize,
+    selected: usize,
+}
+
+impl Scan {
+    /// Count all helper output, including duplicate or unsupported names, against scan budgets.
+    fn add(
+        &mut self,
+        root: &Directory,
+        page: Vec<(String, bool)>,
+        recursive: bool,
+    ) -> Result<(), &'static str> {
+        self.entries += page.len().max(1);
+        self.bytes += page.iter().map(|(name, _)| name.len()).sum::<usize>();
+        if self.entries > MAX_SCAN_ENTRIES || self.bytes > MAX_SCAN_BYTES {
+            return Err(INVALID);
+        }
+        for entry in root.validate(page, recursive)? {
+            let length = root.address.len() + entry.0.len();
+            if !self.rows.insert(entry) {
+                continue;
+            }
+            if recursive {
+                if self.rows.len() > MAX_QUEUE_ITEMS {
+                    return Err(TRACK_LIMIT);
+                }
+                self.selected += length;
+                if self.selected > MAX_SELECTION_BYTES {
+                    return Err(PATH_LIMIT);
+                }
+            } else if self.rows.len() > MAX_QUEUE_ITEMS {
+                return Err("Too many entries to display in one folder");
+            }
+        }
+        Ok(())
     }
 }
 
@@ -243,7 +364,27 @@ mod tests {
     #[test]
     fn listing_is_scoped_and_untrusted() {
         let folder = Directory::new("smb://nas/music/", "alice", "secret").unwrap();
-        assert!(folder.parent().is_none());
+        let server = folder.parent().unwrap();
+        assert!(server.is_server() && server.parent().is_none());
+        assert_eq!(server.child("music").unwrap().address(), folder.address());
+        assert!(!server.contains(Path::new("smb://nas/music/file.wav")));
+        assert!(
+            server
+                .validate(vec![("file.wav".into(), false)], false)
+                .is_err()
+        );
+        assert!(server.validate(vec![("IPC$".into(), true)], false).is_err());
+        assert!(server.expand(&AtomicBool::new(false)).is_err());
+        let files = folder
+            .files(&["song.wav".into(), "two.flac".into()])
+            .unwrap();
+        assert_eq!(files.paths.len(), 2);
+        assert!(
+            folder
+                .files(&["song.wav".into(), "other/two.flac".into()])
+                .is_err()
+        );
+        assert!(folder.files(&[]).is_err());
         assert!(Directory::new("smb://nas/music//", "", "").is_err());
         assert!(!folder.same_user(&Directory::new("smb://nas/music", "bob", "secret").unwrap()));
         let child = folder.child("Straße").unwrap();
@@ -284,12 +425,36 @@ mod tests {
         assert!(folder.expand(&AtomicBool::new(true)).is_err());
         assert!(
             folder
-                .validate(vec![("a".into(), true); 16385], false)
+                .validate(vec![("a".into(), true); 129], false)
                 .is_err()
         );
-        assert!(Directory::new("smb://nas", "", "").is_err());
+        assert!(Directory::new("smb://nas", "", "").unwrap().is_server());
         assert!(Directory::new("smb://nas/IPC$", "", "").is_err());
         assert!(Directory::new("ftp://nas/", "user", "password").is_err());
+    }
+
+    /// Full addresses count once across pages. Later pages still require full validation.
+    #[test]
+    fn scan_checks_each_page_and_counts_the_root_in_the_path_budget() {
+        let folder = Directory::new("smb://nas/music", "", "").unwrap();
+        let page = vec![("disc/a.flac".to_owned(), false)];
+        let mut scan = Scan {
+            selected: MAX_SELECTION_BYTES - "smb://nas/music/disc/a.flac".len(),
+            ..Scan::default()
+        };
+        scan.add(&folder, page.clone(), true).unwrap();
+        scan.add(&folder, page, true).unwrap();
+        assert_eq!(scan.selected, MAX_SELECTION_BYTES);
+        assert_eq!(scan.rows.len(), 1);
+        assert_eq!(scan.entries, 2);
+        assert_eq!(
+            scan.add(&folder, vec![("../b.flac".into(), false)], true),
+            Err(INVALID)
+        );
+        assert_eq!(
+            scan.add(&folder, vec![("b.flac".into(), false)], true),
+            Err(PATH_LIMIT)
+        );
     }
 
     /// Only media files are eligible. Duplicate entries cannot inflate an import.

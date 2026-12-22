@@ -11,15 +11,20 @@ Deleting music, named playlist design, external skins or analysis algorithms.
 
 ## Current Behavior
 
-The top-right application menu contains a Theme submenu (Green/Spectrum) and
-Reset application data. Theme choices use the existing shared action. Escape and
+The top-right application menu contains Theme (Green/Spectrum), Reset cache
+and Reset application data. Theme choices use the existing shared action. Escape and
 outside click dismiss; theme selection returns focus to the menu button.
 
-Reset opens a confirmation naming imported library entries, analyses, cached
-metadata, named EQ presets and settings. Cancel leaves everything untouched.
+**Reset cache** removes only the profile's SQLite media database and its
+journal, WAL and SHM files. It keeps the Library, preferences, presets and
+saved login. The cache rebuilds on demand. Both scopes require confirmation
+and close the player after workers stop.
+
+**Reset application data** names imported library entries, analyses, cached
+metadata, saved network login, EQ presets and settings. Cancel leaves everything untouched.
 Confirm stops playback/analysis, cancels imports/pickers and waits for accepted
 commands and pending preset/session writes. One owned background job then removes
-known data from the current profile; ReSolibre closes. Reopening starts with defaults.
+known data from the current profile; ReSolibre closes. Full reset restores defaults.
 No music paths are read by reset and no original music or exported preset is deleted.
 
 A shared `profile.lock` lease is acquired before normal desktop profile use and
@@ -29,6 +34,7 @@ Preset loading waits for profile access. If access fails, controls remain blocke
 until reopening; window Close remains available. A reset failure stays visible with a Close
 button; old autosave state cannot resume. No worker is detached during shutdown.
 
+Only full reset removes the remembered network password from the OS vault.
 Only known root settings, SQLite cache files, preset files and recognized atomic-write
 leftovers are removed. Bounded enumeration validates everything first. Retained
 directory descriptors anchor removal; links, hard links, special files, unexpected
@@ -49,6 +55,9 @@ never resumes old autosaves. Reparse points and hardlinks fail closed.
 - `apps/desktop/src/main.rs`: auxiliary-window shutdown.
 
 ## Tests
+
+Cache-only checks cover cancellation, reopening with saved entries/settings,
+missing cache, unexpected files, hard links and preservation of profile data.
 
 Profile tests cover known data, unchanged original music, competing users, symlinks,
 hard links and unknown entries. Controller tests cover Cancel, pending autosaves,

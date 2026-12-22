@@ -1,12 +1,14 @@
-"""One private source process per playback or bounded directory request."""
+"""One private source process per stream, metadata probe, analysis or directory request."""
 
 import ctypes as c
 import ftplib
+import hashlib
 import json
 import os
 import ssl
 import struct
 import sys
+import time
 
 LIMIT = 64 * 1024
 
@@ -23,6 +25,19 @@ class Entry(c.Structure):
     """Borrowed smb2dirent. Copy the name before closing the directory."""
 
     _fields_ = [("name", c.c_char_p), ("info", Stat)]
+
+
+class ShareInfo(c.Structure):
+    """Borrowed libsmb2 level-one name, resource type and unused comment."""
+
+    _fields_ = [("name", c.c_char_p), ("kind", c.c_uint32), ("remark", c.c_char_p)]
+
+
+class ShareList(c.Structure):
+    """libsmb2 7.0.0 smb2_share_enum_reply with the level-one union member."""
+
+    _fields_ = [("level", c.c_uint32), ("count", c.c_uint32), ("total", c.c_uint32),
+                ("entries", c.POINTER(ShareInfo))]
 
 
 def smb_api():
@@ -74,7 +89,11 @@ class Share:
         if scheme == "smb3":
             lib.smb2_set_seal(ctx, 1)
         server = f"{host}:{port}".encode()
-        if lib.smb2_connect_share(ctx, server, share.encode(), login) < 0:
+        self.server_root = not path and mode == "list"
+        if self.server_root:
+            # Only the internal share-list call may access the server's IPC endpoint.
+            share = "IPC$"
+        if not share or lib.smb2_connect_share(ctx, server, share.encode(), login) < 0:
             raise PermissionError
         if lib.smb2_get_dialect(ctx) not in (0x202, 0x210, 0x300, 0x302, 0x311):
             raise OSError
@@ -85,18 +104,54 @@ class Share:
         self.handle = lib.smb2_open(ctx, file.encode(), os.O_RDONLY)
         if not self.handle:
             raise FileNotFoundError
-        info = Stat()
-        if lib.smb2_fstat(ctx, self.handle, c.byref(info)) < 0:
-            raise OSError
-        if info.kind != 0 or info.attributes & 0x410:
-            raise OSError
-        self.size = info.size
+        self.initial = self.file_facts()
+        self.size = self.initial[0]
         self.maximum = lib.smb2_get_max_read_size(ctx)
         if not self.maximum:
             raise OSError
 
+    def file_facts(self):
+        """Compare size, identity and write/change times, excluding access time."""
+        info = Stat()
+        if self.lib.smb2_fstat(self.ctx, self.handle, c.byref(info)) < 0:
+            raise OSError
+        if info.kind != 0 or info.attributes & 0x410:
+            raise OSError
+        return info.size, info.inode, info.times[2:6]
+
+    def verify_snapshot(self):
+        """Reject a changed SMB handle before handing a complete copy to analysis."""
+        if self.initial != self.file_facts():
+            raise OSError
+
+    def list_shares(self, visit):
+        """Show visible disk shares from the selected server, never printers or IPC."""
+        enum = self.lib.smb2_share_enum_sync
+        enum.argtypes = [c.c_void_p, c.c_int]
+        enum.restype = c.POINTER(ShareList)
+        free = self.lib.smb2_free_data
+        free.argtypes = [c.c_void_p, c.c_void_p]
+        free.restype = None
+        reply = enum(self.ctx, 1)
+        if not reply:
+            raise OSError
+        try:
+            page = reply.contents
+            if (page.level != 1 or page.count > 16384 or page.count != page.total
+                    or (page.count and not page.entries)):
+                raise OSError
+            for index in range(page.count):
+                entry = page.entries[index]
+                if entry.kind in (0, 0x40000000) and entry.name and not entry.name.endswith(b"$"):
+                    visit(entry.name.decode(), True)
+        finally:
+            free(self.ctx, reply)
+
     def list_folder(self, path, visit):
         """Keep traversal on this share, excluding links and special files."""
+        if self.server_root:
+            self.list_shares(visit)
+            return
         directory = self.lib.smb2_opendir(self.ctx, path.encode())
         if not directory:
             raise OSError
@@ -145,6 +200,7 @@ class Transfer:
         if mode == "play":
             self.size = self.client.size(self.path)
         self.stream = None
+        self.modified = None
         self.offset = 0
 
     def list_folder(self, path, visit):
@@ -177,6 +233,37 @@ class Transfer:
         self.offset = offset + len(data)
         return data
 
+    def modification_time(self):
+        """Decline fast reuse when the server does not supply a usable MDTM stamp."""
+        try:
+            response = self.client.sendcmd("MDTM " + self.path)
+        except ftplib.error_perm:
+            return None
+        stamp = response[4:]
+        seconds, dot, fraction = stamp.partition(".")
+        if (not response.startswith("213 ") or not stamp.isascii()
+                or len(seconds) != 14 or not seconds.isdigit()
+                or (dot and (not fraction.isdigit() or len(fraction) > 9))):
+            return None
+        return stamp
+
+    def verify_snapshot(self):
+        """Validate RETR permission even if SIZE and MDTM are visible to other users."""
+        if self.stream is None:
+            if not self.modified or self.modification_time() != self.modified:
+                raise OSError
+            self.read(0, 1)
+            return
+        if self.stream.recv(1):
+            raise OSError
+        self.stream.close()
+        self.stream = None
+        self.client.voidresp()
+        if self.modified and self.modification_time() != self.modified:
+            raise OSError
+        if self.client.size(self.path) != self.size:
+            raise OSError
+
     def close(self):
         """Close both sockets without waiting for a remote QUIT acknowledgement."""
         if self.stream:
@@ -184,11 +271,24 @@ class Transfer:
         self.client.close()
 
 
-def list_entries(source, recursive):
-    """Walk one rooted source with bounded names, depth and retained data."""
+def list_entries(source, recursive, limits):
+    """Stream bounded batches. Only a final zero-length header commits the scan."""
+    max_entries, max_bytes = limits
     pending = [("", 0)]
     rows = []
     count = total = 0
+    output = sys.stdout.buffer
+    last_update = time.monotonic()
+
+    def flush():
+        """Report even empty progress while walking folders without playable tracks."""
+        nonlocal last_update
+        payload = json.dumps(rows, ensure_ascii=False).encode()
+        output.write(struct.pack(">Q", len(payload)))
+        output.write(payload)
+        output.flush()
+        rows.clear()
+        last_update = time.monotonic()
 
     def append(name, folder):
         """Validate before issuing any new command, including recursive MLSD."""
@@ -196,7 +296,7 @@ def list_entries(source, recursive):
         if name in (".", ".."):
             return
         count += 1
-        if count > 16384:
+        if count > max_entries:
             raise OverflowError
         if (not name or len(name.encode()) > 255 or name.endswith((".", " "))
                 or any(c in "/\\:?#*%" or ord(c) < 32 or ord(c) == 127 for c in name)):
@@ -204,7 +304,7 @@ def list_entries(source, recursive):
         child = prefix + name
         length = len(child.encode())
         total += length
-        if length > 4096 or total > 8 * 1024 * 1024:
+        if length > 4096 or total > max_bytes:
             raise OverflowError
         if recursive and folder:
             if depth >= 32:
@@ -212,14 +312,46 @@ def list_entries(source, recursive):
             pending.append((child + "/", depth + 1))
         else:
             rows.append((child, folder))
+        if len(rows) == 128:
+            flush()
 
-    while pending:
-        prefix, depth = pending.pop()
-        path = source.path
-        if prefix:
-            path = path + ("" if not path or path.endswith("/") else "/") + prefix[:-1]
-        source.list_folder(path, append)
-    return rows
+    try:
+        while pending:
+            prefix, depth = pending.pop()
+            path = source.path
+            if prefix:
+                path = path + ("" if not path or path.endswith("/") else "/") + prefix[:-1]
+            source.list_folder(path, append)
+            if time.monotonic() - last_update >= 0.25:
+                flush()
+        if rows:
+            flush()
+        output.write(struct.pack(">Q", 0))
+    except OverflowError:
+        # One byte cannot contain a JSON listing. Reserve that length for a traversal limit.
+        output.write(struct.pack(">Q", 1))
+    output.flush()
+
+
+def cache_key(source, request):
+    """Only an opened file can supply a key. Never include the password or trust-file path."""
+    if isinstance(source, Share):
+        size, inode, times = source.initial
+        if not any(times):
+            return bytes(32)
+        facts = [size, inode, times]
+    elif isinstance(source, Sftp):
+        if not source.modified:
+            return bytes(32)
+        facts = [source.size, source.modified, source.host_identity]
+    else:
+        source.modified = source.modification_time()
+        if not source.modified:
+            return bytes(32)
+        facts = [source.size, source.modified]
+    scheme, host, port, path, account = request[:5]
+    fields = [scheme, host.lower(), port, path, account, facts]
+    return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).digest()
 
 
 def serve():
@@ -231,15 +363,14 @@ def serve():
     request = json.loads(sys.stdin.buffer.readline(32768))
     if request[-1] not in ("list", "tree", "play"):
         raise ValueError
-    adapter = Share if request[0] in ("smb", "smb3") else Transfer
+    adapter = {"smb": Share, "smb3": Share, "ftp": Transfer, "ftps": Transfer, "sftp": Sftp}[request[0]]
+    listing = request[-1] in ("list", "tree")
+    if listing:
+        limits = request.pop(-2)
     source = adapter(*request)
     try:
-        if request[-1] in ("list", "tree"):
-            entries = list_entries(source, request[-1] == "tree")
-            payload = json.dumps(entries, ensure_ascii=False).encode()
-            sys.stdout.buffer.write(struct.pack(">Q", len(payload)))
-            sys.stdout.buffer.write(payload)
-            sys.stdout.buffer.flush()
+        if listing:
+            list_entries(source, request[-1] == "tree", limits)
             return
         if not source.size or not 0 < source.size <= 1 << 40:
             raise ValueError
@@ -248,6 +379,15 @@ def serve():
         output.flush()
         while header := sys.stdin.buffer.read(12):
             offset, count = struct.unpack(">QI", header)
+            if count == 0 and offset == 0:
+                output.write(cache_key(source, request))
+                output.flush()
+                continue
+            if count == 0 and offset == source.size:
+                source.verify_snapshot()
+                output.write(b"OK")
+                output.flush()
+                return
             if not 0 < count <= LIMIT or offset + count > source.size:
                 raise ValueError
             data = source.read(offset, count)

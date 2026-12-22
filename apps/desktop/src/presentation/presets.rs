@@ -131,7 +131,7 @@ impl Controller {
         } else {
             Kind::ImportPreset
         };
-        match Picker::start_for(kind, false) {
+        match Picker::start_for(kind) {
             Ok(picker) => {
                 self.preset_picker = Some(picker);
                 self.preset_export = export_preset;

@@ -29,7 +29,7 @@ the same restart-then-previous behavior as its button, including MIX display foc
 | Ctrl+E | Show/hide EQ |
 | Ctrl+Shift+E | Enable/bypass EQ |
 | Ctrl+L | Show/hide Library |
-| Ctrl+O | Open files |
+| Ctrl+O | Open the music explorer |
 | A | Reanalyze the selected Library occurrence; otherwise reanalyze current |
 
 Holding seek/volume keys repeats their action. Other held keys do not repeatedly

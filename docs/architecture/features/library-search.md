@@ -34,7 +34,8 @@ and selecting current. Query/model changes cancel pending row gestures.
 
 ## Key Files
 
-- `apps/desktop/src/library_search.rs`: bounded matching and stable-ID lookup.
+- `apps/desktop/src/library_search.rs`: matching and IDs. `library_search/rows.rs`
+  keeps filtered indices, formats rows on demand and binary-searches badges.
 - `apps/desktop/ui/playlist-window.slint`: filtered model/current index.
 - `apps/desktop/ui/components/playlist-panel.slint`: footer/editor composition.
 - `apps/desktop/ui/components/text-field.slint`: shared text input with native IME.
@@ -51,7 +52,7 @@ delayed property notifications must not reset its scroll. [Preview](../../design
 
 ## Edge Cases
 
-At most 1,024 session entries are filtered in memory. No additional probing per
+Filter up to 50,000 entries in RAM. No additional probing per
 keystroke, file writes, network access, dependencies or disk cache. Only allowlisted,
 sanitized, bounded tags are retained; queries/tags/paths are not logged. Full paths
 are not searchable. Canonical Unicode normalization and catalog-scale indexing are

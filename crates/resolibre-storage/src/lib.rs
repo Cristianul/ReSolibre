@@ -17,7 +17,7 @@ use std::time::Duration;
 const MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ROWS: usize = 1000;
 const MAX_PAYLOAD_BYTES: usize = 192 * 1024 * 1024;
-const SCHEMA: i64 = 6;
+const SCHEMA: i64 = 7;
 
 /// One connection owned by an analysis worker; neither UI nor playback callbacks use SQLite.
 pub struct AnalysisCache {
@@ -122,28 +122,12 @@ impl AnalysisCache {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(opening_failure)?;
-        if version == 0 {
-            connection
-                .execute_batch(
-                    "BEGIN IMMEDIATE;
-                CREATE TABLE IF NOT EXISTS analyses (
-                    hash BLOB NOT NULL CHECK(length(hash)=32),
-                    kind INTEGER NOT NULL CHECK(kind IN (0,1,2)),
-                    artist TEXT NOT NULL, title TEXT NOT NULL,
-                    payload BLOB NOT NULL, accessed INTEGER NOT NULL,
-                    PRIMARY KEY(hash,kind));
-                CREATE INDEX IF NOT EXISTS analysis_access ON analyses(accessed);
-                PRAGMA user_version=6; COMMIT;",
-                )
-                .map_err(opening_failure)?;
-        } else if matches!(version, 1..=5) {
+        if (0..SCHEMA).contains(&version) {
             migrate_analysis_cache(&connection)?;
         } else if version != SCHEMA {
             return Err(OpenFailure::Unavailable);
         }
-        let database = Self { connection };
-        database.prepare_track_sources().map_err(opening_failure)?;
-        Ok(database)
+        Ok(Self { connection })
     }
 
     /// Returns a validated prefix or complete timeline; complete coverage can satisfy a prefix request.
@@ -326,7 +310,13 @@ impl AnalysisCache {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(|_| CacheError)?;
-            if count <= MAX_ROWS as i64 && size <= MAX_PAYLOAD_BYTES as i64 {
+            if count <= MAX_ROWS as i64
+                && size <= MAX_PAYLOAD_BYTES as i64
+                && !metadata::under_pressure(&transaction).map_err(|_| CacheError)?
+            {
+                break;
+            }
+            if count <= 1 {
                 break;
             }
             transaction.execute("DELETE FROM analyses WHERE rowid=(SELECT rowid FROM analyses ORDER BY accessed,rowid LIMIT 1)", []).map_err(|_| CacheError)?;
@@ -344,14 +334,30 @@ fn migrate_analysis_cache(connection: &Connection) -> Result<(), OpenFailure> {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(opening_failure)?;
+    if version == 0 {
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS analyses (
+                    hash BLOB NOT NULL CHECK(length(hash)=32),
+                    kind INTEGER NOT NULL CHECK(kind IN (0,1,2)),
+                    artist TEXT NOT NULL, title TEXT NOT NULL,
+                    payload BLOB NOT NULL, accessed INTEGER NOT NULL,
+                    PRIMARY KEY(hash,kind));
+                CREATE INDEX IF NOT EXISTS analysis_access ON analyses(accessed);",
+            )
+            .map_err(opening_failure)?;
+    }
     if matches!(version, 1..=4) {
         connection
-            .execute_batch("DELETE FROM analyses; PRAGMA user_version=6;")
+            .execute_batch("DELETE FROM analyses;")
             .map_err(opening_failure)?;
     } else if version == 5 {
         connection
-            .execute_batch("DELETE FROM analyses WHERE kind=2; PRAGMA user_version=6;")
+            .execute_batch("DELETE FROM analyses WHERE kind=2;")
             .map_err(opening_failure)?;
+    }
+    if (0..SCHEMA).contains(&version) {
+        metadata::migrate(connection).map_err(opening_failure)?;
     } else if version != SCHEMA {
         return Err(OpenFailure::Unavailable);
     }

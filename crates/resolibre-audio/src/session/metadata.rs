@@ -3,7 +3,7 @@
 use super::Snapshot;
 use crate::metadata::Job;
 use resolibre_core::queue::Queue;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -25,6 +25,10 @@ pub(super) struct MetadataRuntime {
     persistent: Option<Arc<crate::analysis_cache::CacheConfig>>,
     labels: HashMap<u64, CachedMetadata>,
     pending: Option<Pending>,
+    network_queue: VecDeque<u64>,
+    network_pending: HashSet<u64>,
+    local_cursor: usize,
+    network_probe: Option<(u64, Job)>,
     warmup: Option<Job<crate::metadata::WarmMetadata>>,
     warmed: bool,
     current: Option<u64>,
@@ -44,9 +48,17 @@ impl MetadataRuntime {
     }
 
     /// Releases removed occurrences and their work; cache size never exceeds the bounded queue.
-    pub fn retain(&mut self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) {
+    pub fn retain(&mut self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) -> HashSet<u64> {
         let ids: HashSet<_> = queue.entries().iter().map(|entry| entry.id).collect();
         self.labels.retain(|id, _| ids.contains(id));
+        self.network_queue.retain(|id| ids.contains(id));
+        self.network_pending.retain(|id| ids.contains(id));
+        self.local_cursor = 0;
+        if let Some((id, job)) = &self.network_probe
+            && !ids.contains(id)
+        {
+            job.cancel();
+        }
         if self
             .pending
             .as_ref()
@@ -55,6 +67,7 @@ impl MetadataRuntime {
             self.pending = None;
         }
         self.select(queue.current_id(), snapshot);
+        ids
     }
 
     /// Returns cached, sanitized tags or the shared filename fallback without probing synchronously.
@@ -148,8 +161,10 @@ impl MetadataRuntime {
                     .iter()
                     .filter(|entry| !crate::network::is_remote(&entry.source))
                     .map(|entry| (entry.id, entry.source.clone()))
-                    .collect();
-                self.warmup = Job::warm(entries, config.clone()).ok();
+                    .collect::<Vec<_>>();
+                if !entries.is_empty() {
+                    self.warmup = Job::warm(entries, config.clone()).ok();
+                }
             }
         }
         if let Some(warmup) = &mut self.warmup {
@@ -185,6 +200,173 @@ impl MetadataRuntime {
         true
     }
 
+    /// Reconnect retries missing tags once. No restored URI may start a probe on its own.
+    pub fn queue_network(&mut self, id: u64) {
+        if self.network_pending.insert(id) {
+            self.network_queue.push_back(id);
+        }
+    }
+
+    /// Cancel header work without joining the reader on the control thread.
+    pub fn cancel_network(&mut self) {
+        self.network_queue.clear();
+        self.network_pending.clear();
+        if let Some((_, job)) = &self.network_probe {
+            job.cancel();
+        }
+    }
+
+    /// One short header probe can index later rows while a long full analysis is running.
+    pub fn tick_network(
+        &mut self,
+        queue: &Queue<PathBuf>,
+        snapshot: &mut Snapshot,
+        connections: &HashMap<u64, crate::network::Directory>,
+    ) {
+        if let Some((id, job)) = &mut self.network_probe {
+            let Some(result) = job.poll() else { return };
+            let id = *id;
+            let cancelled = job.is_cancelled();
+            self.network_probe = None;
+            if !cancelled
+                && let Ok(details) = result
+                && let Some(index) = queue.index_of(id)
+            {
+                self.apply_details(queue, snapshot, index, false, Ok(details));
+            }
+        }
+
+        let Some(id) = self.network_queue.pop_front() else {
+            return;
+        };
+        if !self.network_pending.remove(&id) {
+            return;
+        }
+        let Some(index) = queue.index_of(id) else {
+            return;
+        };
+        let Some(folder) = connections.get(&id) else {
+            return;
+        };
+        if let Ok(track) = folder.resolve(&queue.entries()[index].source)
+            && let Ok(job) = Job::start_network(track, self.persistent.clone())
+        {
+            self.network_probe = Some((id, job));
+        }
+    }
+
+    /// Discard stale results before updating the row, search index and selected artwork.
+    pub fn network_details(
+        &mut self,
+        queue: &Queue<PathBuf>,
+        snapshot: &mut Snapshot,
+        id: u64,
+        details: crate::metadata::Details,
+    ) {
+        // The complete file probe supersedes an earlier header-only request.
+        if self.network_pending.remove(&id) {
+            self.network_queue.retain(|queued| *queued != id);
+        }
+        if let Some((active, job)) = &self.network_probe
+            && *active == id
+        {
+            job.cancel();
+        }
+        if let Some(index) = queue.index_of(id) {
+            self.apply_details(queue, snapshot, index, true, Ok(details));
+        }
+    }
+
+    /// Keep a decoded duration even if the optional tag helper could not read this container.
+    pub fn network_duration(
+        &mut self,
+        queue: &Queue<PathBuf>,
+        snapshot: &mut Snapshot,
+        id: u64,
+        seconds: f64,
+    ) {
+        let Some(index) = queue.index_of(id) else {
+            return;
+        };
+        if !crate::network::is_remote(&queue.entries()[index].source)
+            || !seconds.is_finite()
+            || seconds <= 0.
+        {
+            return;
+        }
+        let seconds = seconds.floor() as u32;
+        let label = self.labels.entry(id).or_default();
+        if label.duration_seconds != Some(seconds) {
+            label.duration_seconds = Some(seconds);
+            if let Some(track) = Arc::make_mut(&mut snapshot.tracks).get_mut(index) {
+                track.duration_seconds = Some(seconds);
+                snapshot.queue_revision += 1;
+            }
+        }
+    }
+
+    /// Both probe paths publish sanitized fields through the same occurrence and revision checks.
+    fn apply_details(
+        &mut self,
+        queue: &Queue<PathBuf>,
+        snapshot: &mut Snapshot,
+        index: usize,
+        cover: bool,
+        result: Result<crate::metadata::Details, ()>,
+    ) {
+        let id = queue.entries()[index].id;
+        if cover && self.current == Some(id) {
+            snapshot.cover_pending = false;
+            snapshot.cover_revision += 1;
+        }
+        if cover && self.preview == Some(id) {
+            snapshot.next_cover_pending = false;
+            snapshot.next_cover_revision += 1;
+        }
+        match result {
+            Ok(details) => {
+                self.labels.insert(
+                    id,
+                    CachedMetadata {
+                        title: details.title,
+                        search_text: details.search_text,
+                        duration_seconds: details.duration_seconds,
+                    },
+                );
+                if cover && self.current == Some(id) {
+                    snapshot.tags = Arc::new(details.tags.clone());
+                    snapshot.cover = details.cover.clone();
+                }
+                if cover && self.preview == Some(id) {
+                    snapshot.next_tags = Arc::new(details.tags);
+                    snapshot.next_cover = details.cover;
+                }
+            }
+            Err(()) => {
+                self.labels.insert(id, CachedMetadata::default());
+                if !self.warned {
+                    self.warned = true;
+                    eprintln!("warn: some track metadata unavailable; using display fallbacks");
+                }
+            }
+        }
+        let title = self.title(id, &queue.entries()[index].source);
+        let search_text = self.search_text(id, &queue.entries()[index].source);
+        let duration_seconds = self.duration_seconds(id);
+        if let Some(track) = snapshot.tracks.get(index)
+            && (track.title != title
+                || track.search_text != search_text
+                || track.duration_seconds != duration_seconds)
+        {
+            // The UI can still own the previous labels. Copy only on a visible change.
+            let track = &mut Arc::make_mut(&mut snapshot.tracks)[index];
+            track.title = title;
+            track.search_text = search_text;
+            track.duration_seconds = duration_seconds;
+            snapshot.queue_revision += 1;
+        }
+    }
+
     /// Polls one job and schedules current artwork before unprobed playlist rows; playback never waits.
     pub fn tick(&mut self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) {
         self.select(queue.current_id(), snapshot);
@@ -199,56 +381,7 @@ impl MetadataRuntime {
             let cover = pending.cover;
             self.pending = None;
             if let Some(index) = queue.index_of(id) {
-                if cover && self.current == Some(id) {
-                    snapshot.cover_pending = false;
-                    snapshot.cover_revision += 1;
-                }
-                if cover && self.preview == Some(id) {
-                    snapshot.next_cover_pending = false;
-                    snapshot.next_cover_revision += 1;
-                }
-                match result {
-                    Ok(details) => {
-                        self.labels.insert(
-                            id,
-                            CachedMetadata {
-                                title: details.title,
-                                search_text: details.search_text,
-                                duration_seconds: details.duration_seconds,
-                            },
-                        );
-                        if cover && self.current == Some(id) {
-                            snapshot.tags = Arc::new(details.tags.clone());
-                            snapshot.cover = details.cover.clone();
-                        }
-                        if cover && self.preview == Some(id) {
-                            snapshot.next_tags = Arc::new(details.tags);
-                            snapshot.next_cover = details.cover;
-                        }
-                    }
-                    Err(()) => {
-                        self.labels.insert(id, CachedMetadata::default());
-                        if !self.warned {
-                            self.warned = true;
-                            eprintln!(
-                                "warn: some track metadata unavailable; using display fallbacks"
-                            );
-                        }
-                    }
-                }
-                let title = self.title(id, &queue.entries()[index].source);
-                let search_text = self.search_text(id, &queue.entries()[index].source);
-                let duration_seconds = self.duration_seconds(id);
-                if let Some(track) = Arc::make_mut(&mut snapshot.tracks).get_mut(index)
-                    && (track.title != title
-                        || track.search_text != search_text
-                        || track.duration_seconds != duration_seconds)
-                {
-                    track.title = title;
-                    track.search_text = search_text;
-                    track.duration_seconds = duration_seconds;
-                    snapshot.queue_revision += 1;
-                }
+                self.apply_details(queue, snapshot, index, cover, result);
             }
         }
         let local = |index: &usize| !crate::network::is_remote(&queue.entries()[*index].source);
@@ -262,9 +395,17 @@ impl MetadataRuntime {
             .and_then(|id| queue.index_of(id))
             .filter(local);
         let index = current.or(preview).or_else(|| {
-            queue.entries().iter().position(|entry| {
-                !self.labels.contains_key(&entry.id) && !crate::network::is_remote(&entry.source)
-            })
+            // Do not rescan a large remote-only Library on every transport tick.
+            while let Some(entry) = queue.entries().get(self.local_cursor) {
+                let index = self.local_cursor;
+                if !self.labels.contains_key(&entry.id) && !crate::network::is_remote(&entry.source)
+                {
+                    // Advance after publication so a cancelled probe can still be retried.
+                    return Some(index);
+                }
+                self.local_cursor += 1;
+            }
+            None
         });
         let Some(index) = index else {
             return;

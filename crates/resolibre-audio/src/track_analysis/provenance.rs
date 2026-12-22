@@ -206,7 +206,7 @@ fn plan(rate: u32, seconds: f64) -> Vec<(u64, u64)> {
 /// Creates an automatically deleted, private temporary file containing unchanged float32 PCM.
 fn scratch_wave(rate: u32, channels: usize, samples: &[f32]) -> std::io::Result<File> {
     let size = (samples.len() * 4) as u32;
-    check_file_limit(u64::from(size) + 44)?;
+    crate::platform::check_file_limit(u64::from(size) + 44)?;
     let mut file = tempfile::tempfile()?;
     file.write_all(b"RIFF")?;
     file.write_all(&(36 + size).to_le_bytes())?;
@@ -229,29 +229,6 @@ fn scratch_wave(rate: u32, channels: usize, samples: &[f32]) -> std::io::Result<
     }
     file.rewind()?;
     Ok(file)
-}
-
-/// Rejects a restrictive process file quota before writes can raise a fatal SIGXFSZ on Unix.
-fn check_file_limit(bytes: u64) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: getrlimit only fills the correctly sized owned structure; no process state is changed.
-        if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        if bytes > limit.rlim_cur {
-            return Err(std::io::Error::other(
-                "Detector scratch file exceeds process limit",
-            ));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = bytes;
-    Ok(())
 }
 
 #[cfg(test)]

@@ -68,6 +68,18 @@ fn displayed_mix_identity_and_privacy() {
     assert_eq!((next.position, next.duration), (1_250_000, 20_000_000));
     assert!(!next.seekable && next.cover.is_none());
     assert!(!next.same_item(&old));
+
+    // Switching focus must also change the seek identity for two remote tracks.
+    snapshot.saved.paths = vec!["local.wav".into(), "smb://nas/share/song.flac".into()].into();
+    snapshot.next_cover = snapshot.cover.clone();
+    let remote = Frame::capture(&snapshot, true);
+    assert!(remote.tags.is_none() && remote.cover.is_none());
+    snapshot.network = true;
+    let focused = Frame::capture(&snapshot, true);
+    assert_eq!(focused.track.unwrap().id, 2);
+    assert!(focused.tags.is_none() && focused.cover.is_none());
+    snapshot.display_next = false;
+    assert_eq!(Frame::capture(&snapshot, true).track.unwrap().id, 0);
     assert_eq!(micros(Some(f64::INFINITY)), 0);
     assert_eq!(micros(Some(-1.0)), 0);
     assert!(
@@ -133,6 +145,11 @@ mod bus;
 #[test]
 fn network_controls_hide_previous_metadata() {
     let mut snapshot = sample();
+    snapshot.saved.paths = vec![std::path::PathBuf::from("smb://nas/music/track.flac")].into();
+    snapshot.state = SessionState::Stopped;
+    let stopped = Frame::capture(&snapshot, true);
+    assert!(stopped.tags.is_none() && stopped.cover.is_none());
+    snapshot.state = SessionState::Playing;
     snapshot.network = true;
     snapshot.current = None;
     snapshot.tracks = Arc::default();

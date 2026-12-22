@@ -4,7 +4,7 @@ mod order;
 use order::ShuffleOrder;
 pub use order::{Advance, RepeatMode};
 
-pub const MAX_QUEUE_ITEMS: usize = 1_024;
+pub const MAX_QUEUE_ITEMS: usize = 50_000;
 
 /// One action vocabulary for UI, tests and future keyboard/remote consumers.
 pub enum QueueAction {
@@ -119,6 +119,14 @@ impl<T> Queue<T> {
 
     /// Resolves a stable occurrence, rejecting stale IDs rather than selecting another row.
     pub fn index_of(&self, id: u64) -> Option<usize> {
+        // An unedited import is contiguous, including after a replacement.
+        let first = self.entries.first()?.id;
+        if let Some(offset) = id.checked_sub(first)
+            && let Ok(index) = usize::try_from(offset)
+            && self.entries.get(index).is_some_and(|entry| entry.id == id)
+        {
+            return Some(index);
+        }
         self.entries.iter().position(|entry| entry.id == id)
     }
 
@@ -130,22 +138,28 @@ impl<T> Queue<T> {
     /// Removes only a queue occurrence, never its source. Selects the following item
     /// (or the last remaining item) when removing the current one; does not start audio.
     pub fn remove(&mut self, id: u64) -> bool {
-        let Some(index) = self.index_of(id) else {
+        self.remove_many(&std::collections::HashSet::from([id]))
+    }
+
+    /// Remove each occurrence once, keeping the nearest surviving successor or the final row.
+    pub fn remove_many(&mut self, ids: &std::collections::HashSet<u64>) -> bool {
+        let before = self.entries.len();
+        let removed_current = self.current_id().is_some_and(|id| ids.contains(&id));
+        let position = self.current.map(|index| {
+            self.entries[..index]
+                .iter()
+                .filter(|entry| !ids.contains(&entry.id))
+                .count()
+        });
+        self.entries.retain(|entry| !ids.contains(&entry.id));
+        if self.entries.len() == before {
             return false;
-        };
-        let selected = self.current_id();
-        self.entries.remove(index);
-        self.order.remove(id);
-        if selected == Some(id) {
-            self.current = if self.entries.is_empty() {
-                None
-            } else {
-                Some(index.min(self.entries.len() - 1))
-            };
-        } else {
-            self.current = selected.and_then(|id| self.index_of(id));
         }
-        if self.shuffle && selected == Some(id) {
+        self.current = position
+            .zip(self.entries.len().checked_sub(1))
+            .map(|(index, last)| index.min(last));
+        self.order.remove(ids);
+        if self.shuffle && removed_current {
             self.reset_order();
         }
         true

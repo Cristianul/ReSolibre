@@ -305,7 +305,10 @@ fn rejects_unbounded_input_and_sanitizes_display() {
     );
     assert!(
         session
-            .submit(Command::Add(vec![PathBuf::from("x"); 1025]))
+            .submit(Command::Add(vec![
+                PathBuf::from("x");
+                resolibre_core::queue::MAX_QUEUE_ITEMS + 1
+            ]))
             .is_err()
     );
     let title = display_title(std::path::Path::new("track\n\u{202e}.mp3"));
@@ -3092,5 +3095,53 @@ fn media_session_replay_seek_and_queue_boundaries() {
         .unwrap();
     wait(&session, revision, |s| s.current == Some(1));
     close(session);
+    assert_eq!(fs::read(&fixture.path).unwrap(), fixture.bytes);
+}
+
+/// Analyze and delete sparse occurrences in one command without touching duplicate source files.
+#[test]
+fn multi_selection_keeps_playback_and_rejects_stale_occurrences() {
+    use resolibre_audio::session::LibraryAnalysisStatus;
+    let fixture = Fixture::new(8);
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    let revision = session
+        .submit(Command::Add(vec![fixture.path.clone(); 5]))
+        .unwrap();
+    let rows = wait(&session, revision, |s| s.tracks.len() == 5);
+    let ids: Vec<_> = rows.tracks.iter().map(|track| track.id).collect();
+    assert!(session.submit(Command::RemoveTracks(Vec::new())).is_err());
+    assert!(
+        session
+            .submit(Command::AnalyzeTracks(vec![1; 50_001]))
+            .is_err()
+    );
+    let batch = vec![ids[0], ids[3], ids[3], u64::MAX];
+    let revision = session
+        .submit(Command::AnalyzeTracks(batch.clone()))
+        .unwrap();
+    let complete = wait(&session, revision, |s| {
+        s.library_analysis.len() == 2
+            && s.library_analysis
+                .values()
+                .all(|status| *status == LibraryAnalysisStatus::Complete)
+    });
+    assert!(
+        complete.library_analysis.contains_key(&ids[0])
+            && complete.library_analysis.contains_key(&ids[3])
+    );
+    let revision = session
+        .submit(Command::Queue(QueueAction::Select(ids[2])))
+        .unwrap();
+    let playing = wait(&session, revision, |s| s.state == SessionState::Playing);
+    let revision = session.submit(Command::RemoveTracks(batch)).unwrap();
+    let kept = wait(&session, revision, |s| s.tracks.len() == 3);
+    assert_eq!(kept.current, Some(1));
+    assert_eq!(kept.generation, playing.generation);
+    assert_eq!(kept.state, SessionState::Playing);
+    let revision = session
+        .submit(Command::RemoveTracks(vec![ids[1], ids[2]]))
+        .unwrap();
+    let stopped = wait(&session, revision, |s| s.state == SessionState::Stopped);
+    assert_eq!(stopped.tracks[0].id, ids[4]);
     assert_eq!(fs::read(&fixture.path).unwrap(), fixture.bytes);
 }

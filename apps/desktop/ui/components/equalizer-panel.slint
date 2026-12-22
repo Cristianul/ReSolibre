@@ -60,10 +60,10 @@ export component EqualizerPanel inherits Rectangle {
         background: transparent;
     }
     VerticalLayout {
-        padding: 10px;
-        spacing: 6px;
+        padding: Theme.compact-padding;
+        spacing: 4px;
         HorizontalLayout {
-            height: 30px; spacing: 8px;
+            height: Theme.compact-control; spacing: Theme.compact-gap;
             ActionButton { compact: true; switch-style: true; signal: root.spectrum ? Theme.band-color(0, true) : Theme.accent; width: 76px; show-icon: false; label: root.eq-enabled ? "Bypass EQ" : "Enable EQ"; caption: root.eq-enabled ? "On" : "Off"; active: root.eq-enabled; enabled: root.enabled; clicked => { root.set-enabled(!root.eq-enabled); } }
             Text { text: root.notice; color: Theme.muted; font-size: 11px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             Choice { compact: true; width: 180px; label: "Load EQ preset"; values: root.presets; selected <=> root.preset-index; enabled: root.enabled && !root.store-busy; chosen(index) => { root.load-preset(index); } }

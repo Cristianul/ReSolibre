@@ -2,11 +2,12 @@
 
 ## Scope and source capabilities
 
-[SMB and FTP browsing, import and playback](../features/network-playback.md) precede Jellyfin
-and Navidrome. Local playback stays independent. Use progressive reads. Imported references may persist locally with explicit
-reconnection after restart. Temporary previews stay out of the saved queue.
+[SMB, SFTP and FTP browsing, import and playback](../features/network-playback.md) precede Jellyfin
+and Navidrome. Local playback stays independent. Use progressive reads. Restoring references never initiates a connection.
+Play may reuse the last confirmed folder login for its descendants, including
+explicit guest access. Prompt when missing or rejected. Temporary previews stay out of the saved queue.
 Require signing for SMB accounts, encryption for explicit SMB3 and verified
-TLS for FTP accounts. Guest access is explicit. Never retry with weaker settings.
+TLS for FTP accounts. SFTP requires a known SSH host key before login. Guest access is explicit. Never retry with weaker settings.
 
 | Capability | Local / SMB initial policy |
 | --- | --- |

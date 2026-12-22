@@ -71,8 +71,8 @@ impl LocalPlayer {
         Err(PlaybackError::InvalidFormat)
     }
 
-    /// Prepares the default audio track before mpv has current-tracks; playback later revalidates its exact stream ID.
-    fn default_analysis_stream(&mut self) -> Result<u32, PlaybackError> {
+    /// Identifies the default analysis stream for preload and for comparison with live playback.
+    pub(crate) fn default_analysis_stream(&mut self) -> Result<u32, PlaybackError> {
         let count = self.analysis_integer(c"track-list/count")?;
         if !(1..=128).contains(&count) {
             return Err(PlaybackError::InvalidFormat);

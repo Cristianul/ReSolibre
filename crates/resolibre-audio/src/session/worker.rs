@@ -91,7 +91,7 @@ pub(super) fn run(
         if let Err(error) = worker.tick() {
             worker.fail(error.to_string());
         }
-        if !worker.snapshot.network {
+        if !worker.previewing_network() {
             worker.tick_analysis();
             worker.tick_mix();
         }
@@ -125,6 +125,11 @@ pub(super) fn run(
 }
 
 impl Worker {
+    /// A temporary stream has no queue occurrence to authorize metadata or analysis.
+    fn previewing_network(&self) -> bool {
+        self.snapshot.network && self.snapshot.current.is_none()
+    }
+
     /// Makes one observation available without accumulating a stream of stale updates.
     fn publish(&mut self) {
         if self.player.is_none() {
@@ -148,7 +153,9 @@ impl Worker {
         };
         self.metadata
             .preview(self.mixing.incoming_id(), &mut self.snapshot);
-        if self.snapshot.audible_next.is_none() {
+        if self.snapshot.audible_next.is_some() {
+            self.snapshot.next_rhythm = self.mixing.incoming_rhythm();
+        } else {
             self.snapshot.display_next = false;
         }
         self.snapshot.trim_start = self.edges.region.map_or(0.0, |region| region.start);
@@ -201,6 +208,19 @@ impl Worker {
         if self.cancelled() {
             return;
         }
+        // A late login must not override Stop, navigation or a different selection.
+        // Adjusting volume while the vault opens does not change playback intent.
+        match &request.command {
+            Command::ResumeNetwork {
+                request: expected, ..
+            } if self.snapshot.reconnect != Some(*expected) => return,
+            Command::AdjustVolume(_)
+            | Command::ToggleMute
+            | Command::Volume(_)
+            | Command::GlideVolume(_)
+            | Command::Equalizer(_) => {}
+            _ => self.snapshot.reconnect = None,
+        }
         self.snapshot.error = None;
         let result = self.apply(request.command);
         if let Err(error) = result {
@@ -220,22 +240,13 @@ impl Worker {
         if generation != view.generation || !seconds.is_finite() {
             return Ok(());
         }
-        let (index, position, duration, seekable) =
+        let (position, duration, seekable) =
             if let Some(next) = view.audible_next.filter(|_| view.display_next) {
-                (
-                    Some(next.index),
-                    Some(next.position),
-                    Some(next.duration),
-                    next.seekable,
-                )
+                (Some(next.position), Some(next.duration), next.seekable)
             } else {
-                (view.current, view.position, view.duration, view.seekable)
+                (view.position, view.duration, view.seekable)
             };
-        let current_id = if view.network {
-            Some(0)
-        } else {
-            index.and_then(|i| view.tracks.get(i)).map(|track| track.id)
-        };
+        let current_id = view.media_track_id();
         if !seekable || current_id != Some(id) {
             return Ok(());
         }
@@ -296,23 +307,24 @@ impl Worker {
             }
             return Ok(());
         }
-        let preview_navigation =
-            self.snapshot.current.is_none() && matches!(command, Command::Next | Command::Previous);
-        if self.snapshot.network
-            && (preview_navigation
-                || matches!(
-                    command,
-                    Command::Scan { .. }
-                        | Command::Analyze { .. }
-                        | Command::ViewAnalysis { .. }
-                        | Command::AnalyzeAll
-                        | Command::AnalyzeTrack { .. }
-                        | Command::InspectTrack { .. }
-                        | Command::SetMix(_)
-                        | Command::Edges(_)
-                ))
+        let preview_only = self.previewing_network()
+            && matches!(
+                command,
+                Command::Next
+                    | Command::SetMix(_)
+                    | Command::Previous
+                    | Command::Analyze { .. }
+                    | Command::ViewAnalysis { .. }
+                    | Command::AnalyzeAll
+                    | Command::AnalyzeTracks(_)
+                    | Command::AnalyzeTrack { .. }
+                    | Command::InspectTrack { .. }
+            );
+        if preview_only
+            || (self.snapshot.network
+                && matches!(command, Command::Scan { .. } | Command::Edges(_)))
         {
-            self.snapshot.error = Some("Stop network playback to use local track controls".into());
+            self.snapshot.error = Some("Stop network playback to use this control".into());
             return Ok(());
         }
         self.prepare_mix_command(&command)
@@ -350,8 +362,23 @@ impl Worker {
                     self.analysis.cancel_view(&mut self.snapshot);
                 }
             }
-            Command::AnalyzeAll => self.analysis.request_all(&self.queue, &mut self.snapshot),
-            Command::CancelAllAnalysis => self.analysis.cancel(&mut self.snapshot),
+            Command::AnalyzeAll => self.analysis.request_batch(
+                &self.queue,
+                &mut self.snapshot,
+                None,
+                &self.connections,
+            ),
+            Command::AnalyzeTracks(ids) => self.analysis.request_batch(
+                &self.queue,
+                &mut self.snapshot,
+                Some(ids),
+                &self.connections,
+            ),
+            Command::RemoveTracks(ids) => self.remove_tracks(ids),
+            Command::CancelAllAnalysis => {
+                self.metadata.cancel_network();
+                self.analysis.cancel(&mut self.snapshot);
+            }
             Command::CancelAnalysis { generation } => {
                 if generation == self.snapshot.generation {
                     self.analysis.cancel_view(&mut self.snapshot);
@@ -379,32 +406,38 @@ impl Worker {
             }
             Command::OpenNetwork(track) => self.open_network(track, None, false)?,
             Command::ImportNetwork { batch, replace } => {
-                let first = if replace {
-                    0
-                } else {
-                    self.queue.entries().len()
-                };
                 if replace {
                     self.replace_paths(batch.paths);
                 } else {
                     self.add_paths(batch.paths, false)?;
                 }
                 if self.snapshot.error.is_none() {
-                    for entry in &self.queue.entries()[first..] {
-                        self.connections.insert(entry.id, batch.folder.clone());
-                    }
+                    self.bind_folder(batch.folder, false);
                 }
             }
-            Command::Reconnect(folder) => {
-                for entry in self.queue.entries() {
-                    if folder.contains(&entry.source)
-                        && self
-                            .connections
-                            .get(&entry.id)
-                            .is_none_or(|active| active.same_user(&folder))
-                    {
-                        self.connections.insert(entry.id, folder.clone());
-                    }
+            Command::Reconnect(folder) => self.bind_folder(folder, true),
+            Command::ResumeNetwork {
+                request: (_, id),
+                folder,
+            } => {
+                let Some(index) = self.queue.current() else {
+                    return Ok(());
+                };
+                let entry = &self.queue.entries()[index];
+                if entry.id == id
+                    && folder.contains(&entry.source)
+                    && !self.connections.contains_key(&id)
+                {
+                    self.bind_folder(folder, false);
+                    self.open_current(false)?;
+                }
+            }
+            Command::ImportFolder(paths) => {
+                let first = self.queue.entries().len();
+                self.add_paths(paths, false)?;
+                // A rejected append leaves this slice empty. Existing tracks keep their analysis.
+                for entry in &self.queue.entries()[first..] {
+                    self.analysis.index_import(entry.id, &mut self.snapshot);
                 }
             }
             Command::Open(paths) => self.add_paths(paths, true)?,
@@ -442,18 +475,8 @@ impl Worker {
                     .map_err(str::to_owned)?;
             }
             Command::Stop => {
-                self.leave_network();
+                self.stop_transport();
                 self.analysis.cancel(&mut self.snapshot);
-                self.rhythm.cancel();
-                self.edges.reset();
-                self.snapshot.edge_status = super::EdgeStatus::Off;
-                self.previous_restart_requested = None;
-                self.player = None;
-                self.snapshot.scanning = None;
-                self.loaded = false;
-                self.snapshot.state = SessionState::Stopped;
-                self.snapshot.position = Some(0.0);
-                self.snapshot.seekable = false;
             }
             Command::Next => {
                 if self.snapshot.audible_next.is_some() {
@@ -614,8 +637,12 @@ impl Worker {
             .sum();
         let incoming: usize = paths.iter().map(|path| path.as_os_str().len()).sum();
         let first = self.queue.entries().len();
-        if existing.saturating_add(incoming) > MAX_SELECTION_BYTES || !self.queue.append(paths) {
-            self.snapshot.error = Some("Track limit reached (1024 files / 1 MiB paths)".into());
+        if existing.saturating_add(incoming) > MAX_SELECTION_BYTES {
+            self.snapshot.error = Some(super::PATH_LIMIT.into());
+            return Ok(());
+        }
+        if !self.queue.append(paths) {
+            self.snapshot.error = Some(super::TRACK_LIMIT.into());
             return Ok(());
         }
         self.refresh_queue();
@@ -651,9 +678,8 @@ impl Worker {
 
     /// Rebuilds labels only after edits; all consumers observe the same core-owned order.
     fn refresh_queue(&mut self) {
-        self.connections
-            .retain(|id, _| self.queue.index_of(*id).is_some());
-        self.metadata.retain(&self.queue, &mut self.snapshot);
+        let retained = self.metadata.retain(&self.queue, &mut self.snapshot);
+        self.connections.retain(|id, _| retained.contains(id));
         self.snapshot.saved.paths = self
             .queue
             .entries()
@@ -703,36 +729,40 @@ impl Worker {
                     self.refresh_queue();
                 }
             }
-            QueueAction::Remove(id) => {
-                let removed_current =
-                    self.snapshot.current.is_some() && self.queue.current_id() == Some(id);
-                if !self.queue.remove(id) {
-                    return Ok(());
-                }
-                if removed_current {
-                    self.leave_network();
-                    self.edges.reset();
-                    self.snapshot.edge_status = super::EdgeStatus::Off;
-                    self.previous_restart_requested = None;
-                    self.player = None;
-                    self.snapshot.scanning = None;
-                    self.loaded = false;
-                    self.paused = false;
-                    self.snapshot.eq_sample_rate = 0;
-                    self.snapshot.generation += 1;
-                    self.snapshot.position = Some(0.0);
-                    self.snapshot.duration = None;
-                    self.snapshot.seekable = false;
-                    self.snapshot.state = if self.queue.current().is_some() {
-                        SessionState::Stopped
-                    } else {
-                        SessionState::Idle
-                    };
-                }
-                self.refresh_queue();
-            }
+            QueueAction::Remove(id) => self.remove_tracks(vec![id]),
         }
         Ok(())
+    }
+
+    /// Commit one Library edit and release transport only if it owned a removed occurrence.
+    fn remove_tracks(&mut self, selection: Vec<u64>) {
+        let ids = selection.into_iter().collect();
+        let current = self.queue.current_id();
+        if !self.queue.remove_many(&ids) {
+            return;
+        }
+        let removed_current = self.snapshot.current.is_some() && current != self.queue.current_id();
+        if removed_current {
+            self.leave_network();
+            self.edges.reset();
+            self.snapshot.edge_status = super::EdgeStatus::Off;
+            self.previous_restart_requested = None;
+            self.player = None;
+            self.snapshot.scanning = None;
+            self.loaded = false;
+            self.paused = false;
+            self.snapshot.eq_sample_rate = 0;
+            self.snapshot.generation += 1;
+            self.snapshot.position = Some(0.0);
+            self.snapshot.duration = None;
+            self.snapshot.seekable = false;
+            self.snapshot.state = if self.queue.current().is_some() {
+                SessionState::Stopped
+            } else {
+                SessionState::Idle
+            };
+        }
+        self.refresh_queue();
     }
 
     /// Replaces the engine only after cleanup; new audio starts paused to avoid races.
@@ -743,19 +773,34 @@ impl Worker {
         self.open_current(paused)
     }
 
-    /// Suspend local-only work for a temporary preview or an imported queue occurrence.
+    /// Release playback resources without clearing queued Library analysis on navigation.
+    fn stop_transport(&mut self) {
+        self.leave_network();
+        self.rhythm.cancel();
+        self.edges.reset();
+        self.snapshot.edge_status = super::EdgeStatus::Off;
+        self.previous_restart_requested = None;
+        self.player = None;
+        self.snapshot.scanning = None;
+        self.loaded = false;
+        self.snapshot.state = SessionState::Stopped;
+        self.snapshot.position = Some(0.0);
+        self.snapshot.seekable = false;
+    }
+
+    /// Keep temporary previews separate from imported queue occurrences.
     fn open_network(
         &mut self,
         track: crate::network::NetworkTrack,
         index: Option<usize>,
         paused: bool,
     ) -> Result<(), String> {
-        self.apply(Command::Stop)?;
+        self.mixing = mixing::MixRuntime::default();
+        self.stop_transport();
         self.analysis.reset(&mut self.snapshot);
-        self.metadata.select(None, &mut self.snapshot);
-        self.snapshot.tags = Arc::default();
-        self.snapshot.cover = None;
-        self.snapshot.cover_revision += 1;
+        let id = index.map(|i| self.queue.entries()[i].id);
+        self.metadata.select(id, &mut self.snapshot);
+        self.metadata.reload(&mut self.snapshot);
         self.snapshot.network = true;
         self.snapshot.current = index;
         self.snapshot.generation += 1;
@@ -801,6 +846,23 @@ impl Worker {
             .select(self.queue.current_id(), &mut self.snapshot);
     }
 
+    /// Reuse a confirmed folder for offline descendants, preserving every live account.
+    fn bind_folder(&mut self, folder: crate::network::Directory, renew: bool) {
+        for entry in self.queue.entries() {
+            if !folder.contains(&entry.source) {
+                continue;
+            }
+            if let Some(active) = self.connections.get(&entry.id)
+                && (!renew || !active.same_user(&folder))
+            {
+                continue;
+            }
+            self.connections.insert(entry.id, folder.clone());
+            self.metadata.queue_network(entry.id);
+            self.analysis.index_import(entry.id, &mut self.snapshot);
+        }
+    }
+
     /// Loads the core's already-selected target without recording navigation twice.
     fn open_current(&mut self, paused: bool) -> Result<(), String> {
         self.leave_network();
@@ -813,10 +875,16 @@ impl Worker {
         let entry = &self.queue.entries()[index];
         if crate::network::is_remote(&entry.source) {
             self.snapshot.current = Some(index);
-            let folder = self
-                .connections
-                .get(&entry.id)
-                .ok_or("Reconnect the network folder from Library → Network")?;
+            let Some(folder) = self.connections.get(&entry.id) else {
+                let id = entry.id;
+                self.stop_transport();
+                self.snapshot.generation += 1;
+                self.snapshot.duration = None;
+                self.snapshot.eq_sample_rate = 0;
+                self.metadata.select(Some(id), &mut self.snapshot);
+                self.snapshot.reconnect = Some((self.snapshot.revision, id));
+                return Ok(());
+            };
             let track = folder.resolve(&entry.source)?;
             return self.open_network(track, Some(index), paused);
         }
@@ -871,8 +939,17 @@ impl Worker {
                 SessionState::Playing | SessionState::Paused
             );
         if ready {
+            let next = self
+                .rhythm
+                .mix_target(&self.queue, &mut self.snapshot)
+                .map(|index| &self.queue.entries()[index])
+                .filter(|entry| {
+                    !crate::network::is_remote(&entry.source)
+                        || self.connections.contains_key(&entry.id)
+                })
+                .map(|entry| entry.id);
             self.analysis
-                .request_automatic(&self.queue, &mut self.snapshot);
+                .request_automatic(&self.queue, &mut self.snapshot, next);
             self.analysis
                 .prioritize_current(&self.queue, &mut self.snapshot);
         }
@@ -881,7 +958,8 @@ impl Worker {
             // The two live streams own the decoder budget until handover.
             self.analysis.yield_to_current(&mut self.snapshot);
         }
-        let current_priority = ready
+        let local_ready = ready && !self.snapshot.network;
+        let current_priority = local_ready
             && !mixing_audibly
             && self
                 .rhythm
@@ -900,7 +978,7 @@ impl Worker {
         } else {
             self.analysis.wants_worker()
         };
-        let rhythm_player = if ready && !mixing_audibly {
+        let rhythm_player = if local_ready && !mixing_audibly {
             self.player.as_mut()
         } else {
             None
@@ -910,21 +988,69 @@ impl Worker {
             &self.queue,
             &mut self.snapshot,
             full_analysis_waiting,
+            lookahead_priority,
         );
         let available = !self.rhythm.busy() && !rhythm_priority && !mixing_audibly;
         if ready && available && self.snapshot.mix_enabled {
             self.analysis
                 .prioritize_next(&self.queue, &mut self.snapshot);
         }
-        let analysis_player = if ready && available {
+        let analysis_player = if local_ready && available {
             self.player.as_mut()
         } else {
             None
         };
-        self.analysis
-            .tick(analysis_player, &self.queue, &mut self.snapshot, available);
-        if let Some(id) = self.analysis.take_completed() {
+        self.analysis.tick(
+            analysis_player,
+            &self.queue,
+            &mut self.snapshot,
+            available,
+            &self.connections,
+        );
+        if let Some((id, details)) = self.analysis.take_metadata() {
+            self.metadata
+                .network_details(&self.queue, &mut self.snapshot, id, details);
+        }
+        if let Some((id, duration)) = self.analysis.take_completed() {
+            self.metadata
+                .network_duration(&self.queue, &mut self.snapshot, id, duration);
             self.rhythm.invalidate(id, &mut self.snapshot);
+        }
+        if self.snapshot.network {
+            self.update_network_analysis();
+        }
+        if self.snapshot.cover_pending
+            && let Some(index) = self.snapshot.current
+            && let Some(entry) = self.queue.entries().get(index)
+            && crate::network::is_remote(&entry.source)
+            && !matches!(
+                self.snapshot.library_analysis.get(&entry.id),
+                Some(super::LibraryAnalysisStatus::Queued | super::LibraryAnalysisStatus::Running)
+            )
+        {
+            // No local cover job will finish for an offline, cancelled or failed remote row.
+            self.snapshot.cover_pending = false;
+            self.snapshot.cover_revision += 1;
+        }
+    }
+
+    /// Imported audio takes its tempo from the full report, never a local player cursor.
+    fn update_network_analysis(&mut self) {
+        use super::{AnalysisStatus, RhythmStatus};
+        match &self.snapshot.analysis {
+            AnalysisStatus::Complete(report)
+            | AnalysisStatus::Running {
+                preview: Some(report),
+                ..
+            } => {
+                if !matches!(self.snapshot.rhythm, RhythmStatus::Ready(_)) {
+                    self.snapshot.rhythm = RhythmStatus::Ready(Arc::new(report.tempo.clone()));
+                }
+            }
+            AnalysisStatus::Unavailable | AnalysisStatus::Cancelled => {
+                self.snapshot.rhythm = RhythmStatus::Unavailable;
+            }
+            _ => self.snapshot.rhythm = RhythmStatus::Detecting,
         }
     }
 
@@ -935,7 +1061,9 @@ impl Worker {
         if self.cancelled() {
             return Ok(());
         }
-        if !self.snapshot.network {
+        if !self.previewing_network() {
+            self.metadata
+                .tick_network(&self.queue, &mut self.snapshot, &self.connections);
             self.metadata.tick(&self.queue, &mut self.snapshot);
         }
         // Continue gain intent while idle/paused/loading; no UI timer or command flood.
@@ -964,10 +1092,10 @@ impl Worker {
                     self.snapshot.state = SessionState::Stopped;
                     return Ok(());
                 }
-                self.leave_network();
                 if self.promote_mix()? {
                     return Ok(());
                 }
+                self.leave_network();
                 self.edges.reset();
                 self.snapshot.edge_status = super::EdgeStatus::Off;
                 self.previous_restart_requested = None;
@@ -1065,6 +1193,19 @@ impl Worker {
             self.previous_restart_requested = None;
         }
         self.snapshot.duration = self.edges.source_duration().or(timing.duration);
+        if self.snapshot.network
+            && let Some(index) = self.snapshot.current
+            && let Some(duration) = timing.duration
+            && let Some(track) = self.snapshot.tracks.get(index)
+            && track.duration_seconds.is_none()
+        {
+            self.metadata.network_duration(
+                &self.queue,
+                &mut self.snapshot,
+                self.queue.entries()[index].id,
+                duration,
+            );
+        }
         self.snapshot.seekable = timing.seekable;
         self.snapshot.state = if timing.paused {
             SessionState::Paused

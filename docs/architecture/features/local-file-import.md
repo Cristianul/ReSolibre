@@ -1,15 +1,25 @@
-# Local file drops
+# Local files and folders
 
 ## Read When
 
-Changing native drops, folder expansion, Add/Replace or import lifecycle.
+Changing the music picker, drops, folder expansion or import lifecycle.
 Use [desktop](../desktop-project-map.md) and [core](../core-project-map.md) rules.
 
 ## Do Not Read For
 
-Catalog indexing, metadata, SMB, M3U or saved named playlists.
+Direct URLs, metadata or saved playlists.
 
 ## Current Behavior
+
+**Open** or **Ctrl+O** opens the 600×364 music explorer directly. Locations
+lists local and mounted folders, including SMB and SFTP. Enter an absolute
+path and press Enter or Go, or double-click a folder. **Network** opens
+[remote access](network-playback.md) in the same window.
+
+Open appends the displayed folder or a typed local folder recursively
+and queues analysis without interrupting playback. Ctrl/Shift select files
+to open and play. Add offers the drop decision. Scans show track count and
+elapsed seconds. Stop scan keeps the folder open. Cancel closes the picker.
 
 Drop local files/folders on Player or Library. Native per-file events form one
 bounded batch after 100 ms without another drop. A worker recursively expands
@@ -31,15 +41,15 @@ during scanning. Open waits while a drop is pending; additional drops while
 scanning/choosing are rejected with feedback. Startup restore precedes imports.
 Close cancels scanning, requests audio shutdown and polls cleanup before exiting.
 
-All consumers use the same session Add/Replace commands. Replacement retains
-volume, EQ, Shuffle and Repeat, resets traversal/timing and never reuses occurrence
+Replacement retains volume, EQ, Shuffle and Repeat, resets traversal/timing and never reuses occurrence
 IDs. Invalid/oversized replacement preserves the existing queue/audio.
 Session persistence saves the resulting queue through its existing owner.
 
 ## Key Files
 
+- `picker/{music,places}.rs`, `picker/music/folder.rs`, `ui/music-picker.slint`: explorer.
 - `apps/desktop/src/file_import.rs`: bounded inbox, worker ownership and native listener.
-- `file_import/scan.rs`: read-only expansion; `tests.rs`, `native_tests.rs`: checks.
+- `file_import/scan.rs`: bounded listing and read-only expansion; `tests.rs`, `native_tests.rs`: checks.
 - `crates/resolibre-audio/src/media_formats.rs`: shared candidates and native allowlist.
 - `presentation.rs`: confirmed session/menu state; `playlist_window.rs`: second host.
 - `ui/components/import-menu.slint`: shared contextual decision surface.
@@ -47,6 +57,9 @@ Session persistence saves the resulting queue through its existing owner.
 - `crates/resolibre-audio/src/session/`: command validation and stopped replacement.
 
 ## Tests
+
+Picker checks cover navigation, current-folder import, file selection, mounts,
+cancellation and unavailable paths.
 
 Compiled UI checks cover empty/Add/Replace/cancel, duplicate choices, stale IDs,
 playback preservation and both hosts. Scanner checks cover order, Unicode/case,
@@ -59,16 +72,16 @@ Executed results: [validation](../../testing/local-file-import-validation.md).
 
 ## Edge Cases
 
-Queue/input bounds: 1024 files, 1 MiB path bytes, 4096 bytes/path. Traversal stops
-at 16,384 entries, 8 MiB cumulative path bytes, depth 32 or ten seconds between I/O
-operations. Failure rejects the entire batch. Empty/non-audio folders leave the
-queue unchanged without a menu or notice. Unsupported entries, symlinks and special
-files are ignored silently; unreadable entries fail the batch. No URL/playlist expansion or music writes.
+Queue including prior tracks: 50,000 files, 32 MiB of paths, 4096 bytes each.
+Stop at 200,000 entries, 64 MiB of paths, depth 32 or ten minutes (checked
+between calls). Unreadable entries fail the batch. Skip links, special and
+unsupported files. Empty drops are silent. Open reports empty folders.
+No URL/playlist expansion or music writes.
 
-One worker/batch is retained. Filesystem calls cannot be forcibly interrupted;
+One worker per scan or chooser. Filesystem calls cannot be forcibly interrupted;
 close waits for an in-flight call. Concurrent filesystem changes can invalidate
 results before playback. No decoder or metadata work runs during expansion.
-Errors omit private paths and raw OS diagnostics; no new dependency or network API.
+Errors omit private paths and OS diagnostics. Network mode accepts bare hosts.
 
 The pinned winit backend delivers drops on X11/XWayland (normal startup), not
 native Wayland. Open remains available with `--native-display`. Physical Dolphin

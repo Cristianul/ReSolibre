@@ -345,21 +345,8 @@ mod tests {
                         "capture must use the requested native scale"
                     );
                     let width = pixels.width() as usize;
-                    let lower_keys = pixels
-                        .as_bytes()
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, pixel)| {
-                            *index / width > (220.0 * scale) as usize
-                                && pixel[0] == 217
-                                && pixel[1] == 185
-                                && pixel[2] == 90
-                        })
-                        .count();
                     assert!(
-                        lower_keys >= 12,
+                        crate::ui_tests::yellow_indicator_pixels(&window, "Trim on") >= 12,
                         "TRIM LED must match the yellow seek regions"
                     );
                     let center =

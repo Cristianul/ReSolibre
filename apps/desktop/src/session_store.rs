@@ -74,6 +74,11 @@ impl SessionStore {
         })
     }
 
+    /// Only a live profile lease permits a playback retry to consult that profile's login.
+    pub fn network_profile(&self) -> Option<PathBuf> {
+        self.profile_available().then(|| self.directory.clone())
+    }
+
     /// Authorizes profile use only after the shared activity lease has been acquired.
     pub fn profile_available(&self) -> bool {
         self.activity.is_some()

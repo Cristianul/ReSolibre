@@ -1,6 +1,9 @@
 //! A disposable native dialog process keeps picker waits out of the UI/audio threads.
 //! Raw path bytes travel over a private inherited socket, never logs or shell text.
 
+pub(crate) mod music;
+mod places;
+
 use crate::path_encoding;
 use resolibre_audio::platform::PipeReader;
 use resolibre_audio::session::validate_selection;
@@ -16,7 +19,6 @@ const MAX_WIRE_BYTES: usize = path_encoding::MAX_SELECTION_BYTES + 4 * (MAX_QUEU
 
 #[derive(Clone, Copy)]
 pub enum Kind {
-    Music,
     ImportPreset,
     ExportPreset,
 }
@@ -25,7 +27,6 @@ impl Kind {
     /// Maps fixed helper switches to dialog purposes; paths never enter process arguments.
     pub fn argument(self) -> &'static str {
         match self {
-            Self::Music => "--file-picker",
             Self::ImportPreset => "--import-eq-picker",
             Self::ExportPreset => "--export-eq-picker",
         }
@@ -33,7 +34,7 @@ impl Kind {
 
     /// Recognizes only supported helper entry points.
     pub fn from_argument(argument: &std::ffi::OsStr) -> Option<Self> {
-        [Self::Music, Self::ImportPreset, Self::ExportPreset]
+        [Self::ImportPreset, Self::ExportPreset]
             .into_iter()
             .find(|kind| argument == kind.argument())
     }
@@ -51,20 +52,16 @@ pub struct Picker {
     socket: PipeReader,
     bytes: Vec<u8>,
     started: Instant,
-    pub append: bool,
     reaped: bool,
 }
 
 impl Picker {
-    /// Launches this executable's picker helper with no private path arguments.
-    pub fn start(append: bool) -> Result<Self, &'static str> {
-        Self::start_for(Kind::Music, append)
-    }
-
-    /// Reuses the owned, cancellable helper for music and single-preset transfers.
-    pub fn start_for(kind: Kind, append: bool) -> Result<Self, &'static str> {
-        let (mut socket, output) = resolibre_audio::platform::output_pipe()
+    /// Start an isolated, cancellable system chooser for a single preset.
+    pub fn start_for(kind: Kind) -> Result<Self, &'static str> {
+        let (socket, output) = resolibre_audio::platform::output_pipe()
             .map_err(|_| "Cannot create file chooser channel")?;
+        #[cfg(windows)]
+        let mut socket = socket;
         socket
             .set_nonblocking(true)
             .map_err(|_| "Cannot configure file chooser channel")?;
@@ -89,7 +86,6 @@ impl Picker {
             socket,
             bytes: Vec::new(),
             started: Instant::now(),
-            append,
             reaped: false,
         })
     }
@@ -163,15 +159,7 @@ fn helper_executable() -> Result<PathBuf, &'static str> {
 
 /// Runs only in the helper process; picker cancellation writes a terminal zero frame.
 pub fn run_helper(kind: Kind) -> Result<(), &'static str> {
-    let files = match kind {
-        Kind::Music => rfd::FileDialog::new()
-            .set_title("Open local music")
-            .add_filter(
-                "Audio / video (sound only)",
-                resolibre_audio::media_formats::EXTENSIONS,
-            )
-            .pick_files()
-            .unwrap_or_default(),
+    let files: Vec<PathBuf> = match kind {
         Kind::ImportPreset => rfd::FileDialog::new()
             .set_title("Import ReSolibre EQ preset")
             .add_filter("ReSolibre EQ preset", &["resolibre-eq"])

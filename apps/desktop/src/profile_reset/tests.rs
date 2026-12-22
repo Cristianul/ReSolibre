@@ -48,12 +48,15 @@ fn clears_known_data_without_touching_music() {
     ] {
         fs::write(profile.join(name), b"application data").unwrap();
     }
+    let network = profile.join(crate::picker::music::history::FILE);
+    fs::write(&network, br#"["smb://nas/music/","listener",false]"#).unwrap();
     let music = fixture.0.join("original.flac");
     fs::write(&music, b"untouched music").unwrap();
     guard.make_exclusive().unwrap();
-    clear(&profile).unwrap();
+    clear(&profile, Scope::Profile).unwrap();
     assert_eq!(fs::read(music).unwrap(), b"untouched music");
     assert!(!profile.join("session-v1.bin").exists());
+    assert!(!network.exists());
     assert_eq!(fs::read_dir(profile.join("analysis")).unwrap().count(), 0);
     assert_eq!(fs::read_dir(profile.join("eq-presets")).unwrap().count(), 0);
     assert!(profile.join("session.lock").exists());
@@ -78,20 +81,20 @@ fn rejects_competing_windows_and_unsafe_entries() {
     )
     .unwrap();
     fs::write(fixture.0.join("unknown.wav"), b"music").unwrap();
-    assert!(clear(&fixture.0).is_err());
+    assert!(clear(&fixture.0, Scope::Profile).is_err());
     assert!(fixture.0.join("session-v1.bin").exists());
     fs::remove_file(fixture.0.join("unknown.wav")).unwrap();
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink("/tmp", fixture.0.join("analysis")).unwrap();
-        assert!(clear(&fixture.0).is_err());
+        assert!(clear(&fixture.0, Scope::Profile).is_err());
         fs::remove_file(fixture.0.join("analysis")).unwrap();
         std::os::unix::fs::symlink(
             fixture.0.join("session-v1.bin"),
             fixture.0.join("equalizer-v1.txt"),
         )
         .unwrap();
-        assert!(clear(&fixture.0).is_err());
+        assert!(clear(&fixture.0, Scope::Profile).is_err());
         assert!(fixture.0.join("session-v1.bin").exists());
         fs::remove_file(fixture.0.join("equalizer-v1.txt")).unwrap();
     }
@@ -100,5 +103,45 @@ fn rejects_competing_windows_and_unsafe_entries() {
         fixture.0.join("equalizer-v1.txt"),
     )
     .unwrap();
-    assert!(clear(&fixture.0).is_err());
+    assert!(clear(&fixture.0, Scope::Profile).is_err());
+}
+
+/// A cache-only reset never enumerates settings or asks the operating system to forget a login.
+#[test]
+fn cache_reset_is_scoped_and_rejects_unexpected_files() {
+    let fixture = Fixture::new();
+    let profile = &fixture.0;
+    let guard = profile_storage::share_profile(profile).unwrap();
+    guard.make_exclusive().unwrap();
+    let cache = profile.join("analysis");
+    fs::create_dir(profile.join("eq-presets")).unwrap();
+    let preserved = [
+        "session-v1.bin",
+        "equalizer-v1.txt",
+        "eq-presets/keep.resolibre-eq",
+        crate::picker::music::history::FILE,
+        "song.flac",
+    ];
+    for name in preserved {
+        fs::write(profile.join(name), b"keep").unwrap();
+    }
+    clear(profile, Scope::Cache).unwrap();
+    fs::create_dir(&cache).unwrap();
+    let database = cache.join("analysis.sqlite3");
+    fs::write(&database, b"cache").unwrap();
+    fs::write(cache.join("music.wav"), b"keep").unwrap();
+    assert!(clear(profile, Scope::Cache).is_err());
+    assert_eq!(fs::read(&database).unwrap(), b"cache");
+    fs::remove_file(cache.join("music.wav")).unwrap();
+    let journal = cache.join("analysis.sqlite3-journal");
+    fs::hard_link(profile.join("song.flac"), &journal).unwrap();
+    assert!(clear(profile, Scope::Cache).is_err());
+    assert!(database.exists());
+    fs::remove_file(&journal).unwrap();
+    fs::write(journal, b"temporary").unwrap();
+    clear(profile, Scope::Cache).unwrap();
+    assert_eq!(fs::read_dir(cache).unwrap().count(), 0);
+    for name in preserved {
+        assert_eq!(fs::read(profile.join(name)).unwrap(), b"keep");
+    }
 }

@@ -292,6 +292,12 @@ impl LocalPlayer {
 
         // Construct the owner before fallible configuration so Drop always cleans up.
         player.configure(output)?;
+        // A network input without transport settings is only a bounded, silent tag probe.
+        if settings.is_none() && matches!(player.input, Input::Network(_)) {
+            player.set_option(c"pause", c"yes")?;
+            player.set_option(c"demuxer-max-bytes", c"256KiB")?;
+            player.set_option(c"demuxer-readahead-secs", c"0")?;
+        }
         if let Some(descriptor) = analysis_pipe {
             player.configure_analysis_pipe(descriptor)?;
         }

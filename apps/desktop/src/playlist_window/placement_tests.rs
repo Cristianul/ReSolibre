@@ -138,7 +138,12 @@ fn native_prepared_startup() {
                 .window()
                 .size()
                 .to_logical(main.window().scale_factor());
-            assert_eq!(size.height, 264.0, "no startup drawer resize or animation");
+            assert_eq!(size.width, main.get_initial_width());
+            assert_eq!(
+                size.height,
+                main.invoke_window_height_for_eq(false),
+                "no startup drawer resize or animation"
+            );
             let library = host.borrow().test_window();
             let origin = host
                 .borrow()
