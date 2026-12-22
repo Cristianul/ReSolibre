@@ -124,15 +124,32 @@ def require_mpv(environment):
         )
 
 
+NETWORK_FILES = (
+    "python.exe", "python3.dll", "python314.dll", "python314.zip", "python314._pth",
+    "_ctypes.pyd", "_socket.pyd", "_ssl.pyd", "_hashlib.pyd", "select.pyd", "unicodedata.pyd",
+    "libcrypto-3.dll", "libffi-8.dll", "libssl-3.dll", "vcruntime140.dll",
+    "vcruntime140_1.dll", "smb2.dll", "LICENSE.txt",
+)
+
+
 def windows_runtime(root, environment):
     """Require an explicitly supplied local x64 runtime; never download or search music directories."""
     directory = Path(environment.get("RESOLIBRE_NATIVE_DIR", root / ".local/native/windows"))
     if not directory.is_absolute():
         directory = root / directory
     files = [directory / name for name in ("libmpv-2.dll", "ffmpeg.exe", "ffprobe.exe")]
+    network = directory / "network"
+    if network.exists():
+        # Keep the optional embedded runtime out of PATH and the player's DLL directory.
+        files.extend(network / name for name in NETWORK_FILES)
+    root_dir = directory.resolve()
     for path in files:
         if not path.is_file():
             raise BuildError(f"Missing Windows runtime: {path.name}. See docs/development/local-builds.md.")
+        if path.is_symlink() or not path.resolve().is_relative_to(root_dir):
+            raise BuildError(f"Unexpected Windows runtime link: {path.name}.")
+        if path.suffix.lower() not in (".dll", ".exe", ".pyd"):
+            continue
         # Reject an incompatible architecture before the costly build, without executing native code.
         with path.open("rb") as binary:
             header = binary.read(64)
@@ -151,6 +168,9 @@ def stage_windows_runtime(files, executable):
     """Place required runtime files beside the built executable, so launch does not depend on PATH."""
     for source in files:
         destination = executable.parent / source.name
+        if source.name in NETWORK_FILES:
+            destination = executable.parent / "network" / source.name
+            destination.parent.mkdir(exist_ok=True)
         if source.resolve() != destination.resolve():
             shutil.copy2(source, destination)
 

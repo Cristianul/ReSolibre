@@ -37,10 +37,10 @@ Do not reopen accepted direction merely because an implementation is hard.
 
 ## Settled direction
 
-Local controls, EQ, layouts and catalog precede Jellyfin, then SMB; see the
+Direct SMB/FTP tracks precede Jellyfin. See the
 [roadmap](../../plans/product-roadmap.md). Reevaluate playlists after Jellyfin; defer unless needed. Skins move near the end.
 Rust modular local monolith; reusable core with platform adapters; local
-first, then Jellyfin, SMB and Navidrome; adaptive audio instead of purity-based refusal;
+first, then SMB/FTP, Jellyfin and Navidrome; adaptive audio instead of purity-based refusal;
 EQ in each client's first release; compact and modern library layouts; themes
 and classic skins; large-library performance; originals never changed by normal
 use; GPLv3 (`GPL-3.0-only`); Lucide for ReSolibre controls; LAN remote control later,

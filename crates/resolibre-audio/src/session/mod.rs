@@ -74,6 +74,8 @@ pub struct AudibleNext {
 /// Latest session observation, replacing rather than accumulating old events.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
+    /// Network transport, with a current index only for imported tracks.
+    pub network: bool,
     pub saved: SavedSession,
     pub edges: PlaybackEdges,
     pub mix_enabled: bool,
@@ -131,6 +133,7 @@ impl Default for Snapshot {
     /// Describes a fresh, silent session without a selected track.
     fn default() -> Self {
         Self {
+            network: false,
             saved: SavedSession::default(),
             edges: PlaybackEdges::default(),
             mix_enabled: false,
@@ -184,6 +187,12 @@ impl Default for Snapshot {
 
 /// Typed controls; seek generations prevent dragging an old track's slider into a new one.
 pub enum Command {
+    OpenNetwork(crate::network::NetworkTrack),
+    ImportNetwork {
+        batch: crate::network::NetworkImport,
+        replace: bool,
+    },
+    Reconnect(crate::network::Directory),
     Restore(SavedSession),
     Open(Vec<PathBuf>),
     Add(Vec<PathBuf>),
@@ -338,13 +347,25 @@ impl Session {
             {
                 return next.replaces(*previous);
             }
+            // A late slider event from an old source must never displace a valid seek.
+            if let (
+                Command::Seek {
+                    generation: previous,
+                    ..
+                },
+                Command::Seek {
+                    generation: next, ..
+                },
+            ) = (&request.command, &command)
+            {
+                return previous == next;
+            }
             matches!(
                 (&request.command, &command),
-                (Command::Seek { .. }, Command::Seek { .. })
-                    | (
-                        Command::Volume(_) | Command::GlideVolume(_),
-                        Command::Volume(_) | Command::GlideVolume(_)
-                    )
+                (
+                    Command::Volume(_) | Command::GlideVolume(_),
+                    Command::Volume(_) | Command::GlideVolume(_)
+                )
             )
         });
         let stop = matches!(command, Command::Stop);
@@ -354,15 +375,7 @@ impl Session {
         if !stop && !release_scan && !coalesce && mailbox.requests.len() >= MAX_COMMANDS {
             return Err("Too many pending controls; try again");
         }
-        if matches!(
-            command,
-            Command::Open(_) | Command::Add(_) | Command::Replace(_)
-        ) && mailbox.requests.iter().any(|request| {
-            matches!(
-                request.command,
-                Command::Open(_) | Command::Add(_) | Command::Replace(_)
-            )
-        }) {
+        if command.selects_files() && mailbox.requests.iter().any(|r| r.command.selects_files()) {
             return Err("A file selection is already pending");
         }
         mailbox.next_revision = mailbox
@@ -476,21 +489,64 @@ pub fn display_title(path: &std::path::Path) -> String {
     title
 }
 
+impl Command {
+    /// Keep a single pending source selection, including session-only credentials.
+    fn selects_files(&self) -> bool {
+        matches!(
+            self,
+            Self::Open(_)
+                | Self::Add(_)
+                | Self::Replace(_)
+                | Self::OpenNetwork(_)
+                | Self::ImportNetwork { .. }
+                | Self::Reconnect(_)
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Holds the mailbox still so flooding and release capacity are tested deterministically.
-    #[test]
-    fn scan_release_has_bounded_reserved_capacity_and_stale_release_cannot_cancel() {
-        let session = Session {
+    /// Reproduce adjacent input bursts without a concurrent worker consuming them.
+    fn queued_session() -> Session {
+        Session {
             shared: Arc::new(Shared {
                 mailbox: Mutex::new(Mailbox::default()),
                 wake: Condvar::new(),
                 snapshot: Mutex::new(Snapshot::default()),
             }),
             worker: None,
-        };
+        }
+    }
+
+    /// Coalesce within the active generation but retain it across a stale request.
+    #[test]
+    fn stale_seek_cannot_replace_the_latest_current_seek() {
+        let session = queued_session();
+        for (generation, seconds) in [(7, 72.), (7, 9.), (6, 80.)] {
+            session
+                .submit(Command::Seek {
+                    generation,
+                    seconds,
+                })
+                .unwrap();
+        }
+        let mailbox = session.shared.mailbox.lock().unwrap();
+        assert_eq!(mailbox.requests.len(), 2);
+        assert!(matches!(
+            mailbox.requests[0].command,
+            Command::Seek {
+                generation: 7,
+                seconds: 9.
+            }
+        ));
+    }
+
+    /// Holds the mailbox still so flooding and release capacity are tested deterministically.
+    #[test]
+    fn scan_release_has_bounded_reserved_capacity_and_stale_release_cannot_cancel() {
+        let session = queued_session();
         session
             .submit(Command::Scan {
                 generation: 0,

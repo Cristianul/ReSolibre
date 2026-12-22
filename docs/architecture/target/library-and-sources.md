@@ -2,9 +2,11 @@
 
 ## Scope and source capabilities
 
-Local playback and catalog first. After everyday local use passes,
-add Jellyfin, then direct SMB2/3, then Navidrome/OpenSubsonic. Sources work independently
-or together, without a companion server. Remote files use progressive reads.
+[SMB and FTP browsing, import and playback](../features/network-playback.md) precede Jellyfin
+and Navidrome. Local playback stays independent. Use progressive reads. Imported references may persist locally with explicit
+reconnection after restart. Temporary previews stay out of the saved queue.
+Require signing for SMB accounts, encryption for explicit SMB3 and verified
+TLS for FTP accounts. Guest access is explicit. Never retry with weaker settings.
 
 | Capability | Local / SMB initial policy |
 | --- | --- |
@@ -31,7 +33,7 @@ silently broadening native protocols. Source IDs stay stable across reconnects.
 Keep SQLite, playlists, caches and art in separate local application storage.
 [Catalog/playlists](library-and-playlists.md) owns scale, native persistence,
 path-independent identities and later relinking/service synchronization. Read it
-for those tasks; the deferred SMB feasibility slice does not implement a catalog.
+for those tasks; the network playback slice does not implement a catalog.
 
 Ordinary import, scans, cover lookup, playback and preferences never write, retag,
 rename or delete music. Do not create implicit sidecars/playlists beside originals.

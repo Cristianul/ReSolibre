@@ -13,6 +13,9 @@ use std::path::Path;
 
 /// Opens media read-only and validates the opened object; no pathname is reopened by a decoder.
 pub(crate) fn open_media(path: &Path, follow_links: bool) -> io::Result<File> {
+    if crate::network::is_remote(path) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

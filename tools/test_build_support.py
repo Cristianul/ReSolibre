@@ -127,6 +127,16 @@ class BuildChecks(unittest.TestCase):
             build.stage_windows_runtime(files, executable)
             for source in files:
                 self.assertEqual((executable.parent / source.name).read_bytes(), payload)
+            network = runtime / "network"
+            network.mkdir()
+            with self.assertRaisesRegex(build.BuildError, "Missing Windows runtime"):
+                build.windows_runtime(root, environment)
+            for name in build.NETWORK_FILES:
+                (network / name).write_bytes(payload)
+            build.stage_windows_runtime(build.windows_runtime(root, environment), executable)
+            for name in build.NETWORK_FILES:
+                self.assertEqual((executable.parent / "network" / name).read_bytes(), payload)
+                self.assertFalse((executable.parent / name).exists())
             (runtime / "ffprobe.exe").write_bytes(bytes(header) + b"PE\0\0\x4c\x01")
             with self.assertRaisesRegex(build.BuildError, "must be x86_64"):
                 build.windows_runtime(root, environment)

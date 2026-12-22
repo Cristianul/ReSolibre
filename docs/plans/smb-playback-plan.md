@@ -1,21 +1,22 @@
 # SMB playback feasibility plan
 
-Status: deferred until the [roadmap](product-roadmap.md) everyday-local-use gate
-and the subsequent Jellyfin phase. Local playback features/EQ, layouts and catalog
-must be validated together. Skins and saved playlists do not gate SMB. The minimal desktop window
-alone does not unlock SMB. No implementation or SMB measurements yet;
-scope/acceptance unchanged. Jellyfin moved ahead of SMB on 2026-10-23.
+Active since 2026-12-22. Direct SMB and FTP playback moved ahead of Jellyfin.
+[Linux and Windows implementation](../architecture/features/network-playback.md) and
+[loopback evidence](../testing/smb-playback-validation.md) cover direct tracks,
+browsing, recursive imports, bounded reads, cancellation and recovery. The original
+acceptance matrix below remains open for measured stress, fault coverage,
+and physical output. Server validation uses isolated fixtures by request. No production NAS was contacted.
 
 Objective: play and seek through ReSolibre-owned SMB2/3 reads; stop within a
 bounded time when the source stalls. Preserve local playback and originals.
 The local session now owns a command worker and fresh per-track engines.
-Source workers and SMB remain unimplemented.
+The Linux reader runs in an owned process behind a cancellable socket.
 
 ## Scope and user involvement
 
-Use one source/track, generated WAV/FLAC and the private audio monitor. UI,
-scanning, playlists, gapless, EQ, downloads, saved credentials and automatic
-reconnect are outside scope. Recovery means a fresh open after prior cleanup.
+Use generated WAV/FLAC, isolated peers and the private audio monitor.
+Library browsing and imports extend the initial single-track scope. Persistent
+downloads, saved credentials and automatic reconnect remain out of scope. Recovery means a fresh open after prior cleanup.
 
 | Stage | Access needed from the user |
 | --- | --- |
@@ -62,8 +63,9 @@ A temporary lack of data must not become EOF. No use-after-close or deadlock.
 
 ## 2 Implement and verify direct SMB
 
-Use asynchronous libsmb2 with one context owner and finite DNS/connect/auth/read
-deadlines. Bridge completions to stream callbacks without blocking commands.
+Use a single-owner libsmb2 context. The current isolated worker runs synchronous
+operations asynchronously to the player. Parent deadlines cover native calls
+including DNS. Stop wakes the callback, terminates stalled work and reaps it.
 Prove per-operation cancellation versus context closure; late callbacks must
 not access released memory.
 

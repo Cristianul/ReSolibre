@@ -13,8 +13,11 @@ pub(crate) struct EdgeFilter {
 impl LocalPlayer {
     /// Shares the retained read-only source with an original-audio analysis job.
     pub(crate) fn analysis_input(&self) -> Result<File, PlaybackError> {
-        self.input
-            .try_clone()
+        let file = match &self.input {
+            crate::Input::Local(file) => file,
+            crate::Input::Network(_) => return Err(PlaybackError::Network),
+        };
+        file.try_clone()
             .map_err(|error| PlaybackError::Input(error.kind()))
     }
 

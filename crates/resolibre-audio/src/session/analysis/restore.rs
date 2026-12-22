@@ -95,7 +95,7 @@ impl Restoration {
             return;
         }
         let Some(entry) = queue.entries().iter().find(|entry| {
-            !self.checked.contains(&entry.id) && !snapshot.library_analysis.contains_key(&entry.id)
+            !crate::network::is_remote(&entry.source) && !self.checked.contains(&entry.id) && !snapshot.library_analysis.contains_key(&entry.id)
         }) else {
             self.exhausted = true;
             return;

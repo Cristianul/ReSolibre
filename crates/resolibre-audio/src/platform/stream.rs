@@ -1,35 +1,20 @@
 //! Read-only libmpv streams retain a file handle instead of resolving media paths again.
 
-use crate::{LocalPlayer, PlaybackError, check_native, ffi};
+use crate::{
+    LocalPlayer, PlaybackError, check_native,
+    ffi::{StreamInfo, mpv_stream_cb_add_ro},
+};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-#[repr(C)]
-struct StreamInfo {
-    cookie: *mut c_void,
-    read: Option<unsafe extern "C" fn(*mut c_void, *mut c_char, u64) -> i64>,
-    seek: Option<unsafe extern "C" fn(*mut c_void, i64) -> i64>,
-    size: Option<unsafe extern "C" fn(*mut c_void) -> i64>,
-    close: Option<unsafe extern "C" fn(*mut c_void)>,
-    cancel: Option<unsafe extern "C" fn(*mut c_void)>,
-}
-
-#[link(name = "libmpv-2", kind = "raw-dylib")]
-unsafe extern "C" {
-    /// Registers callbacks retained until mpv_terminate_destroy returns.
-    fn mpv_stream_cb_add_ro(
-        handle: *mut ffi::Handle,
-        protocol: *const c_char,
-        data: *mut c_void,
-        open: unsafe extern "C" fn(*mut c_void, *mut c_char, *mut StreamInfo) -> c_int,
-    ) -> c_int;
-}
-
 impl LocalPlayer {
     /// Registers the boxed retained input, whose address stays stable until engine teardown.
     pub(crate) fn load_retained_input(&mut self) -> Result<(), PlaybackError> {
-        let data = (&*self.input as *const File).cast_mut().cast();
+        let crate::Input::Local(file) = &self.input else {
+            return Err(PlaybackError::InvalidEvent);
+        };
+        let data = (&**file as *const File).cast_mut().cast();
         // SAFETY: input is boxed and outlives native teardown; callbacks own independent cursors.
         let code = unsafe {
             mpv_stream_cb_add_ro(self.handle.as_ptr(), c"resolibre".as_ptr(), data, open)

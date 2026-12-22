@@ -18,7 +18,7 @@ Libmpv plays local audio/video sound. Disable video, scripts, user configuration
 URL helpers and implicit network resolution.
 
 Prove local seek, gapless, EQ, output and resources.
-SMB random access/cancellation follows local feature acceptance; pipes cannot seek.
+Use cancellable random reads for SMB and FTP tracks.
 Prove crossfade before fixing session design. Failed requirements trigger a
 decision on FFmpeg/direct output.
 

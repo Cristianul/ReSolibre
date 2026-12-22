@@ -167,6 +167,9 @@ impl AnalysisRuntime {
         let Some(index) = lookahead.advance(Advance::Ended) else {
             return;
         };
+        if crate::network::is_remote(&lookahead.entries()[index].source) {
+            return;
+        }
         let next = lookahead.entries()[index].id;
         let next_target = (snapshot.generation, next);
         if next != current {
@@ -373,7 +376,9 @@ impl AnalysisRuntime {
     /// Captures the entire bounded library, including rows hidden by presentation search.
     pub(super) fn request_all(&mut self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) {
         for entry in queue.entries() {
-            self.enqueue(entry.id, false, false, snapshot);
+            if !crate::network::is_remote(&entry.source) {
+                self.enqueue(entry.id, false, false, snapshot);
+            }
         }
     }
 
@@ -490,7 +495,9 @@ impl AnalysisRuntime {
         let entries = queue
             .entries()
             .iter()
-            .filter(|entry| self.cache_checked.insert(entry.id))
+            .filter(|entry| {
+                self.cache_checked.insert(entry.id) && !crate::network::is_remote(&entry.source)
+            })
             .map(|entry| (entry.id, entry.source.clone()))
             .collect();
         match crate::analysis_cache::status::StatusJob::start(entries, config.clone()) {
@@ -594,7 +601,9 @@ impl AnalysisRuntime {
         } else {
             None
         };
-        let result = if selected {
+        let result = if crate::network::is_remote(&queue.entries()[index].source) {
+            Err(())
+        } else if selected {
             player
                 .ok_or(())
                 .and_then(|player| start_selected(player, self.persistent.clone(), request.force))

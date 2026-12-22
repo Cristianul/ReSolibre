@@ -1,6 +1,6 @@
 # Cross-area feature index
 
-Implemented: [audio](local-playback.md), [desktop](local-desktop-player.md),
+Implemented: [Network Library](network-playback.md), [audio](local-playback.md), [desktop](local-desktop-player.md),
 [order](queue-playback-order.md), [queue gestures](playlist-interactions.md), [search](library-search.md), [hold scanning](transport-scan.md), [EQ](local-equalizer.md), [TRIM/FADE](playback-edges.md), [MIX](dj-mix.md). Targets:
 
 | Planned flow | Target |

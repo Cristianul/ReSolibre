@@ -353,3 +353,58 @@ fn context_analysis_badges_and_batch_controls_share_stable_ids() {
     click(&window, "Cancel library analysis");
     assert_eq!(*actions.borrow(), ["9007199254740994", "all", "cancel"]);
 }
+
+/// Only a release inside Library imports a row. A short click and an outside drag do nothing.
+#[test]
+fn network_browser_drag_targets_library() {
+    use crate::{NetworkAction, NetworkRow};
+    i_slint_backend_testing::init_no_event_loop();
+    let window = window();
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(420., 516.));
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let recorded = calls.clone();
+    window.on_network_action(move |action, index| recorded.borrow_mut().push((action, index)));
+    let original = row_point(&window, 1);
+    assert!(original.y < 60., "closed drawer consumed queue space");
+    click(&window, "Open network browser");
+    assert!(window.get_network_open());
+    window.set_network_location("smb://nas/music/".into());
+    window.set_network_rows(ModelRc::new(VecModel::from(vec![
+        NetworkRow {
+            name: "Album".into(),
+            folder: true,
+        },
+        NetworkRow {
+            name: "Song.mp3".into(),
+            folder: false,
+        },
+    ])));
+    mock_elapsed_time(Duration::from_millis(100));
+    let target = row_point(&window, 1);
+    for (index, name) in ["Album", "Song.mp3"].iter().enumerate() {
+        let row = ElementHandle::find_by_accessible_label(&window, name)
+            .next()
+            .unwrap();
+        let pos = row.absolute_position();
+        let start = slint::LogicalPosition::new(pos.x + 25., pos.y + 10.);
+        for end in [slint::LogicalPosition::new(-15., target.y), target] {
+            mock_elapsed_time(Duration::from_secs(1));
+            pointer(&window, start, "move");
+            pointer(&window, start, "down");
+            pointer(&window, end, "move");
+            pointer(&window, end, "up");
+        }
+        assert_eq!(calls.borrow().len(), index + 1);
+        assert_eq!(calls.borrow()[index], (NetworkAction::Add, index as i32));
+    }
+    click(&window, "Import current folder");
+    assert_eq!(
+        calls.borrow().last(),
+        Some(&(NetworkAction::ImportFolder, -1))
+    );
+    click(&window, "Close network browser");
+    assert!(!window.get_network_open());
+    assert_eq!(row_point(&window, 1), original);
+}

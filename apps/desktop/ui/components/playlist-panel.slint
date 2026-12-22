@@ -39,6 +39,8 @@ export component PlaylistPanel inherits Rectangle {
     in-out property <string> selected-id;
     in-out property <length> scroll: 0px;
     callback open-files();
+    callback toggle-network();
+    in property <bool> network-open;
     pure callback locate-track(string) -> int;
     callback select-track(string);
     callback remove-track(string);
@@ -117,8 +119,15 @@ export component PlaylistPanel inherits Rectangle {
                 enabled: !root.picking && !root.closing;
                 clicked => { root.open-files(); }
             }
+            network-button := ActionButton {
+                x: open-button.width + 6px; height: parent.height;
+                width: 76px; compact: true; active: root.network-open; show-icon: false;
+                label: @tr("Open network browser"); caption: @tr("Network…");
+                enabled: !root.closing && (!root.picking || root.network-open);
+                clicked => { root.toggle-network(); }
+            }
             search-button := ActionButton {
-                x: open-button.width + 8px; height: parent.height;
+                x: network-button.x + network-button.width + 6px; height: parent.height;
                 width: root.width < 360px ? 28px : 78px; compact: true; label: @tr("Toggle library search"); caption: root.width < 360px ? "" : @tr("Search");
                 icon: @image-url("../assets/search.svg"); active: root.search-open;
                 enabled: !root.closing;

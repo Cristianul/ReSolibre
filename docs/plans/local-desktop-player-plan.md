@@ -72,8 +72,7 @@ full accessibility is a later gate; skin compatibility moves near the roadmap en
 explicitly. Do not infer listening quality from silent-output or virtual-monitor
 checks. Keep this plan active until the required local acceptance checks above
 are recorded; then move it to implemented with final evidence and updated links.
-SMB stays deferred until everyday local playback/features/catalog gates
-and the Jellyfin phase in the [roadmap](product-roadmap.md).
+[Direct network tracks](smb-playback-plan.md) proceed independently of local acceptance.
 
 ## Reading routes
 

@@ -20,7 +20,7 @@
 [Playback](features/local-playback.md).
 [Desktop](features/local-desktop-player.md); [restore](features/session-persistence.md).
 [Controls](../testing/playback-responsiveness-validation.md).
-[Plan](../plans/local-desktop-player-plan.md); [SMB](../plans/smb-playback-plan.md) planned.
+[Plan](../plans/local-desktop-player-plan.md); [SMB/FTP I/O](features/network-playback.md).
 
 | Target | Read for |
 | --- | --- |

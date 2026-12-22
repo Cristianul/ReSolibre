@@ -1,3 +1,6 @@
+import { NetworkRow, NetworkAction } from "components/network-browser.slint";
+export { NetworkRow, NetworkAction }
+import { NetworkDialog } from "components/network-dialog.slint";
 import { ShortcutScope, ShortcutAction } from "components/keyboard-shortcuts.slint";
 export { ShortcutAction }
 import { EqPresetDialog } from "components/eq-preset-dialog.slint";
@@ -114,7 +117,7 @@ export component PlayerWindow inherits Window {
     in property <bool> closing: false;
     in property <bool> settings-loading: false;
     private property <bool> passive-drag-enabled: !root.closing && !root.settings-loading
-        && !root.app-menu-open && !root.reset-confirm && !root.eq-dialog-open && !root.drop-menu;
+        && !root.network-dialog && !root.app-menu-open && !root.reset-confirm && !root.eq-dialog-open && !root.drop-menu;
     private property <bool> title-group-moving: false;
     in property <bool> picking: false;
     in property <[TrackRow]> tracks;
@@ -160,6 +163,16 @@ export component PlayerWindow inherits Window {
     in property <float> drop-y: 48;
     in property <string> import-status;
     callback drop-choice(int);
+    in property <[NetworkRow]> network-rows;
+    in property <string> network-location;
+    in property <string> network-message;
+    in property <bool> network-busy;
+    in property <bool> network-up;
+    callback network-connect(string, string, string, bool);
+    callback network-action(NetworkAction, int);
+    in property <bool> network-available;
+    in-out property <bool> network-dialog;
+    callback open-network(string, string, string) -> string;
     callback open-files();
     callback add-files();
     callback play-pause();
@@ -225,7 +238,7 @@ export component PlayerWindow inherits Window {
     // Route typed shortcuts from all hosts through the existing button actions.
     shortcut(action) => {
         if root.closing || root.settings-loading || root.picking || root.eq-dialog-open
-            || root.reset-confirm || root.reset-failure != "" || root.app-menu-open || root.drop-menu { return; }
+            || root.reset-confirm || root.reset-failure != "" || root.network-dialog || root.app-menu-open || root.drop-menu { return; }
         if action == ShortcutAction.play-pause { root.play-pause(); }
         else if action == ShortcutAction.find { root.find-library(); }
         else if action == ShortcutAction.seek-forward { root.seek-relative(5); }
@@ -250,7 +263,7 @@ export component PlayerWindow inherits Window {
     shortcuts := ShortcutScope {
         width: root.width; height: root.height;
         blocked: root.closing || root.settings-loading || root.picking || root.eq-dialog-open
-            || root.reset-confirm || root.reset-failure != "" || root.app-menu-open || root.drop-menu;
+            || root.reset-confirm || root.reset-failure != "" || root.network-dialog || root.app-menu-open || root.drop-menu;
         action(action) => { root.shortcut(action); }
         // Passive chassis, readouts and EQ gaps move the window; later controls keep pointer priority.
         WindowDragArea {
@@ -476,6 +489,8 @@ export component PlayerWindow inherits Window {
         }
 
         AppMenu {
+            network-available: root.network-available;
+            open-network => { root.app-menu-open = false; root.network-dialog = true; }
             visible: root.app-menu-open && !root.closing;
             spectrum: root.spectrum;
             close-to-tray <=> root.close-to-tray;
@@ -485,6 +500,10 @@ export component PlayerWindow inherits Window {
             dismiss => { root.app-menu-open = false; themes-menu.focus(); }
             choose-theme(spectrum) => { root.select-theme(spectrum); root.app-menu-open = false; themes-menu.focus(); }
             reset => { root.app-menu-open = false; root.reset-confirm = true; }
+        }
+        if root.network-dialog && !root.closing && !root.in-tray: NetworkDialog {
+            submit(address, account, password) => { return root.open-network(address, account, password); }
+            dismiss => { root.network-dialog = false; themes-menu.focus(); }
         }
         ResetDialog {
             visible: root.reset-confirm || root.reset-failure != "";

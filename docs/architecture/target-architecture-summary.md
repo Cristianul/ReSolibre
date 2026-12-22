@@ -8,7 +8,7 @@ Sources may need credentials. Users own their music and playlists.
 
 Linux first (Fedora, Debian, Ubuntu), with a native Windows x64 prototype. Android follows; macOS/iOS
 where feasible and an offline-capable web client are later targets. Source order
-is local features/library first, then Jellyfin, SMB and Navidrome. Spotify/YouTube
+is local, direct SMB/FTP, Jellyfin and Navidrome. Spotify/YouTube
 Music are exploratory only, subject to authorized APIs and terms.
 The [roadmap](../plans/product-roadmap.md) separates current, planned and experimental
 work; desired does not mean required at first release.
@@ -83,6 +83,6 @@ and app volume. Handoff and file transfer are distinct later capabilities. An
 optional companion/web/cloud must never become necessary for local playback or
 direct LAN control.
 
-Skins move near the end. Local UI/catalog, then Jellyfin and SMB: [delivery](target/delivery-and-licensing.md),
+Skins move near the end. Direct network tracks precede Jellyfin. See [delivery](target/delivery-and-licensing.md),
 [decisions](target/open-decisions.md), [tests](../testing/test-plan.md).
 Current docs describe implementation; complete reading flows stay within 32 KiB.

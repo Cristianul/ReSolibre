@@ -96,3 +96,24 @@ unsafe extern "C" {
 
 // Audio graph rebuilt; adapter must refresh source-rate and runtime filter observations.
 pub const EVENT_AUDIO_RECONFIG: c_int = 18;
+
+#[repr(C)]
+pub(crate) struct StreamInfo {
+    pub(crate) cookie: *mut c_void,
+    pub(crate) read: Option<unsafe extern "C" fn(*mut c_void, *mut c_char, u64) -> i64>,
+    pub(crate) seek: Option<unsafe extern "C" fn(*mut c_void, i64) -> i64>,
+    pub(crate) size: Option<unsafe extern "C" fn(*mut c_void) -> i64>,
+    pub(crate) close: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub(crate) cancel: Option<unsafe extern "C" fn(*mut c_void)>,
+}
+
+#[cfg_attr(windows, link(name = "libmpv-2", kind = "raw-dylib"))]
+unsafe extern "C" {
+    /// Registers callbacks retained until mpv_terminate_destroy returns.
+    pub(crate) fn mpv_stream_cb_add_ro(
+        handle: *mut Handle,
+        protocol: *const c_char,
+        data: *mut c_void,
+        open: unsafe extern "C" fn(*mut c_void, *mut c_char, *mut StreamInfo) -> c_int,
+    ) -> c_int;
+}

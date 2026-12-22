@@ -283,6 +283,11 @@ impl Worker {
             return Ok(());
         };
         let next = &lookahead.entries()[index];
+        if crate::network::is_remote(&next.source) {
+            self.cancel_mix()?;
+            self.snapshot.mix_status = MixStatus::Unavailable;
+            return Ok(());
+        }
         let target = (self.snapshot.generation, next.id);
         if self
             .mixing

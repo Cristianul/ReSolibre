@@ -6,6 +6,7 @@
 )))]
 compile_error!("The local-file adapter supports Linux and Windows x86_64.");
 
+pub mod network;
 pub mod platform;
 
 mod analysis_cache;
@@ -86,6 +87,7 @@ pub enum AudioOutput {
 pub enum PlaybackError {
     Input(std::io::ErrorKind),
     NotRegularFile,
+    Network,
     UnsupportedApi,
     Allocation,
     Native { operation: &'static str, code: i32 },
@@ -100,6 +102,9 @@ impl std::fmt::Display for PlaybackError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Input(kind) => write!(formatter, "local input unavailable ({kind:?})"),
+            Self::Network => {
+                formatter.write_str("Network source unavailable. Check connection, access and file")
+            }
             Self::NotRegularFile => formatter.write_str("input must be a regular local file"),
             Self::UnsupportedApi => formatter.write_str("libmpv client API 2.x is required"),
             Self::Allocation => formatter.write_str("cannot allocate playback engine"),
@@ -116,13 +121,18 @@ impl std::fmt::Display for PlaybackError {
 
 impl std::error::Error for PlaybackError {}
 
+enum Input {
+    Local(Box<File>),
+    Network(Box<network::Source>),
+}
+
 /// One engine and one opened file. NonNull intentionally keeps this !Send/!Sync.
 /// A new owner is required for another track, so stale cross-track events cannot
 /// override newer intent. Drop stops the engine before the file is closed.
 pub struct LocalPlayer {
     handle: NonNull<ffi::Handle>,
     _native_lease: native_logging::NativeLease,
-    input: Box<File>,
+    input: Input,
     encoded_info: Option<resolibre_core::track_info::StreamInfo>,
     loaded: bool,
     scanning: bool,
@@ -209,6 +219,41 @@ impl LocalPlayer {
         )>,
         analysis_pipe: Option<&str>,
     ) -> Result<Self, PlaybackError> {
+        Self::open_input(
+            Input::Local(Box::new(input)),
+            output,
+            settings,
+            analysis_pipe,
+        )
+    }
+
+    /// Starts a private read-only source. mpv opens it asynchronously after registration.
+    pub fn open_network(
+        track: network::NetworkTrack,
+        output: AudioOutput,
+        volume: resolibre_core::session::Volume,
+        equalizer: resolibre_core::equalizer::Equalizer,
+    ) -> Result<Self, PlaybackError> {
+        let source = network::Source::start(track).map_err(|_| PlaybackError::Network)?;
+        Self::open_input(
+            Input::Network(source),
+            output,
+            Some((true, volume, equalizer)),
+            None,
+        )
+    }
+
+    /// Retain the selected input across initialization and all native callbacks.
+    fn open_input(
+        input: Input,
+        output: AudioOutput,
+        settings: Option<(
+            bool,
+            resolibre_core::session::Volume,
+            resolibre_core::equalizer::Equalizer,
+        )>,
+        analysis_pipe: Option<&str>,
+    ) -> Result<Self, PlaybackError> {
         // SAFETY: this global query has no pointer arguments or ownership effects.
         let version = unsafe { ffi::mpv_client_api_version() };
         if version >> 16 != 2 {
@@ -220,14 +265,17 @@ impl LocalPlayer {
         // SAFETY: creation needs no inputs; a successful allocation has one owner.
         let handle = NonNull::new(unsafe { ffi::mpv_create() }).ok_or(PlaybackError::Allocation)?;
         let mut header = [0_u8; 42];
-        let encoded_info = platform::read_header(&input, &mut header)
-            .ok()
-            .and_then(|()| resolibre_core::track_info::flac_stream_info(&header));
+        let encoded_info = match &input {
+            Input::Network(_) => None,
+            Input::Local(file) => platform::read_header(file, &mut header)
+                .ok()
+                .and_then(|()| resolibre_core::track_info::flac_stream_info(&header)),
+        };
         let mut player = Self {
             encoded_info,
             handle,
             _native_lease: native_lease,
-            input: Box::new(input),
+            input,
             loaded: false,
             scanning: false,
             mix_tempo_filter: false,
@@ -264,13 +312,19 @@ impl LocalPlayer {
             player.add_analysis_hook()?;
         }
 
-        #[cfg(unix)]
-        {
-            let descriptor_path = format!("/proc/self/fd/{}", player.input.as_raw_fd());
-            player.command(&["loadfile", &descriptor_path, "replace"], "load")?;
+        match &player.input {
+            Input::Network(source) => {
+                source.register(player.handle.as_ptr())?;
+                player.command(&["loadfile", "resolibre://stream", "replace"], "load")?;
+            }
+            #[cfg(unix)]
+            Input::Local(file) => {
+                let descriptor_path = format!("/proc/self/fd/{}", file.as_raw_fd());
+                player.command(&["loadfile", &descriptor_path, "replace"], "load")?;
+            }
+            #[cfg(windows)]
+            Input::Local(_) => player.load_retained_input()?,
         }
-        #[cfg(windows)]
-        player.load_retained_input()?;
         Ok(player)
     }
 
@@ -464,6 +518,7 @@ impl LocalPlayer {
         let event = unsafe { ffi::mpv_wait_event(self.handle.as_ptr(), timeout).as_ref() }
             .ok_or(PlaybackError::InvalidEvent)?;
 
+        self.check_network()?;
         match event.id {
             ffi::EVENT_AUDIO_RECONFIG => {
                 self.equalizer_reconfigured();
@@ -501,6 +556,9 @@ impl LocalPlayer {
 impl Drop for LocalPlayer {
     /// Stops native work before Rust closes the retained read-only input file.
     fn drop(&mut self) {
+        if let Input::Network(source) = &self.input {
+            source.cancel();
+        }
         // SAFETY: this is the sole owner; no event borrow survives a method call.
         // libmpv permits destruction of a client whose initialization failed.
         unsafe { ffi::mpv_terminate_destroy(self.handle.as_ptr()) };

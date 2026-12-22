@@ -269,7 +269,11 @@ impl RhythmRuntime {
                 let entry = &lookahead.entries()[index];
                 (entry.id, entry.source.clone())
             })
-            .filter(|(id, _)| snapshot.mix_enabled && Some(*id) != self.current);
+            .filter(|(id, path)| {
+                snapshot.mix_enabled
+                    && Some(*id) != self.current
+                    && !crate::network::is_remote(path)
+            });
         if generation_changed {
             self.attempted.clear();
         }

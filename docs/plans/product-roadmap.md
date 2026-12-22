@@ -1,7 +1,7 @@
 # Product roadmap
 
 Status: active planning; features and dependencies are not implemented by this
-roadmap. SMB scope is unchanged. Archive only completed execution plans.
+roadmap. Direct network tracks are active. Archive only completed execution plans.
 
 ## Product intent and status vocabulary
 
@@ -24,14 +24,14 @@ not a promise of first-release delivery or a new platform support claim.
 | Local playback, pause/seek, formats | Linux adapter and local desktop implemented; evidence has limits | [Current feature](../architecture/features/local-playback.md) |
 | Shared playback/domain logic | Portable values exist; reusable behavior grows incrementally | [Core/platforms](../architecture/target/core-and-platforms.md) |
 | Usable local desktop player | Controls/queue/session restore implemented; acceptance in progress | [Execution plan](local-desktop-player-plan.md) |
-| Direct SMB2/3 | Deferred until local acceptance and Jellyfin; no implementation | [Execution plan](smb-playback-plan.md) |
+| SMB2/3, FTP and FTPS | [Linux and Windows network Library](../architecture/features/network-playback.md) implemented, acceptance open | [Execution plan](smb-playback-plan.md) |
 | Device adaptation, gapless, ten-band EQ/presets | Adaptation/local EQ implemented; gapless planned | [Audio/EQ](../architecture/target/audio-and-equalizer.md) |
 | App-only volume, global normalization, crossfade, signal path | App volume implemented; other processing planned | [Processing](../architecture/target/audio-processing.md) |
 | Beat-aligned crossfade with bounded tempo adjustment | Desired later enhancement; detector/stretching experimental | [Processing](../architecture/target/audio-processing.md) |
 | Large catalog, native playlists, M3U/M3U8 | Catalog first; playlists/M3U reevaluated after Jellyfin, deferred unless needed | [Library/playlists](../architecture/target/library-and-playlists.md) |
 | Stable IDs, missing references | Minimal contracts before persistence; advanced matching deferred | [Library/playlists](../architecture/target/library-and-playlists.md) |
 | Duplicate candidates, relinking, library health | Desired enhancements; detailed cross-source identity design later | [Library/playlists](../architecture/target/library-and-playlists.md) |
-| Jellyfin then Navidrome; external playlist comparison/sync | Jellyfin before SMB; Navidrome after SMB; read/import before bidirectional writes | [Sources](../architecture/target/library-and-sources.md), [playlists](../architecture/target/library-and-playlists.md) |
+| Jellyfin then Navidrome; external playlist comparison/sync | Jellyfin after direct network tracks, then Navidrome. Read/import before bidirectional writes | [Sources](../architecture/target/library-and-sources.md), [playlists](../architecture/target/library-and-playlists.md) |
 | Individual/bulk tags, artwork, filename transforms | Desired enhancements after read-only baseline | [Metadata editing](../architecture/target/metadata-editing.md) |
 | Track details, spectrogram and live spectrum | Requested next; [focused plan](track-analysis-plan.md), PCM feasibility first | [Analysis/radio](../architecture/target/analysis-and-radio.md) |
 | Offline Track Radio, detailed genres, optional recommendations | Medium/future; models and quality experimental | [Analysis/radio](../architecture/target/analysis-and-radio.md) |
@@ -45,7 +45,7 @@ not a promise of first-release delivery or a new platform support claim.
 
 ## Immediate work
 
-Metadata persistence and cached batch analysis now exist. User feedback on
+Network browsing, import and playback have isolated server coverage. Further audio experience work stays on the backlog. Metadata persistence and cached batch analysis exist. User feedback on
 2026-11-06 accepts long-session playback and MIX listening quality; one isolated
 stutter/crackle remains unassigned without reproduction. [System media and tray](../architecture/features/system-media.md) are implemented with native acceptance pending. Current work investigates
 [resource use](../testing/desktop-resource-validation.md), fixes grouped window
@@ -56,7 +56,7 @@ Keep device/resource acceptance separate from this listening feedback.
 
 1. Build the [local desktop milestone](local-desktop-player-plan.md): file selection,
    play/pause/stop, time/seek, app volume and a temporary queue. Validate the supplied
-   MP3/FLAC and generated fixtures. This starts the local phase; it does not unlock SMB.
+   MP3/FLAC and generated fixtures. This starts the local phase.
 2. Next/previous, queue editing, Shuffle/Repeat and local ten-band EQ/presets exist.
    [Session restoration](../architecture/features/session-persistence.md) now exists. Add compatible gapless. Prove ordinary crossfade separately and define
    normalization/diagnostic boundaries before fixing the processing pipeline.
@@ -69,18 +69,17 @@ Keep device/resource acceptance separate from this listening feedback.
    Verify both layouts, playback during scans, resource bounds and unchanged music.
    Record passing integrated journeys and remaining limits. Keep local use independent
    of networking; completing only the minimal window is insufficient for this gate.
-5. Add Jellyfin browse/play. Validate source/credential isolation, bounded network
+5. [Direct SMB and FTP tracks](smb-playback-plan.md) moved ahead of Jellyfin on
+   2026-12-22. Keep device-specific testing and resource acceptance open.
+   Preserve packaging/licensing and reproducible Linux release gates; EQ remains
+   required in each client's first release. Confirm remaining release scope there.
+6. Add Jellyfin browse/play. Validate source/credential isolation, bounded network
    work, failure recovery and local regressions. Then reevaluate playlist needs:
    implement only what is needed; otherwise defer native/service playlists, copies
    and M3U further. Existing queue/session restoration remains available.
-6. Then resume [direct SMB feasibility](smb-playback-plan.md): bounded reads,
-   cancellation, seek, authentication, recovery and measured resources. Keep its
-   scope unchanged, then integrate SMB into the working player with local regressions.
-   Preserve packaging/licensing and reproducible Linux release gates; EQ remains
-   required in each client's first release. Confirm remaining release scope there.
 7. Add signal-path detail, normalization/crossfade beyond feasibility, bounded analysis,
    spectral tools and metadata/artwork workflows incrementally. Advanced matching,
-   relinking and duplicates remain later. These enhancements need not all precede SMB.
+   relinking and duplicates remain later.
 8. Add Navidrome browse/play. Playlist features follow the post-Jellyfin needs
    decision; external changes/manual synchronization have their own phases.
 9. Add Android and secure LAN control when client work starts. Explore offline Track

@@ -128,3 +128,16 @@ fn tray_close_and_exit_policy() {
 
 #[cfg(target_os = "linux")]
 mod bus;
+
+/// A network generation can be controlled but never exposes the prior local title or artwork.
+#[test]
+fn network_controls_hide_previous_metadata() {
+    let mut snapshot = sample();
+    snapshot.network = true;
+    snapshot.current = None;
+    snapshot.tracks = Arc::default();
+    let frame = Frame::capture(&snapshot, true);
+    assert!(frame.playable && frame.playing && frame.seekable);
+    assert_eq!(frame.track.unwrap().id, 0);
+    assert!(frame.cover.is_none() && frame.tags.is_none());
+}

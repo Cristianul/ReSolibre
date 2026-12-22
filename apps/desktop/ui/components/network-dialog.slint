@@ -1,0 +1,67 @@
+import { ActionButton } from "controls.slint";
+import { TextField } from "text-field.slint";
+import { Theme } from "theme.slint";
+
+// Destroy the form on close so private fields never become session preferences.
+export component NetworkDialog inherits Rectangle {
+    callback submit(string, string, string) -> string;
+    callback dismiss();
+    private property <string> error;
+    background: #00000090;
+    TouchArea { clicked => { root.dismiss(); } }
+    FocusScope {
+        width: min(616px, root.width - 32px); height: 224px;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.dismiss(); return accept; }
+            return reject;
+        }
+        Rectangle {
+            background: Theme.inset; border-radius: 6px; border-width: 1px; border-color: Theme.edge;
+            TouchArea {}
+            VerticalLayout {
+                padding: 16px; spacing: 8px;
+                Text { text: @tr("Open network track"); color: Theme.text; font-size: 17px; font-weight: 600; }
+                Text { text: @tr("SMB · SMB3 encrypted · FTP anonymous · FTPS explicit TLS"); color: Theme.muted; font-size: 12px; }
+                address := TextField {
+                    height: 32px; label: @tr("Network file address"); autofocus: true;
+                    placeholder: "smb://server/share/folder/song.flac";
+                    dismissed => { root.dismiss(); }
+                    accepted => { account.focus-input(); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    account := TextField {
+                        height: 32px; label: @tr("Account"); placeholder: @tr("Account or DOMAIN\\user · optional");
+                        dismissed => { root.dismiss(); }
+                        accepted => { secret.focus-input(); }
+                    }
+                    secret := TextField {
+                        height: 32px; label: @tr("Password"); placeholder: @tr("Password · never saved"); password: true;
+                        dismissed => { root.dismiss(); }
+                        accepted => { root.play(); }
+                    }
+                }
+                Text {
+                    text: root.error == "" ? @tr("Leave both fields empty for guest access. Stop returns to your local queue.") : root.error;
+                    color: root.error == "" ? Theme.muted : Theme.error; font-size: 12px; wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px; alignment: end;
+                    ActionButton { show-icon: false; label: @tr("Cancel"); caption: @tr("Cancel"); clicked => { root.dismiss(); } }
+                    ActionButton {
+                        show-icon: false; active: true; enabled: address.text != "";
+                        label: @tr("Play network track"); caption: @tr("Play"); clicked => { root.play(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Only the adapter decides whether this explicit selection is valid.
+    function play() {
+        root.error = root.submit(address.text, account.text, secret.text);
+        secret.text = "";
+        if root.error == "" { root.dismiss(); }
+    }
+}

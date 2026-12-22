@@ -39,7 +39,9 @@ the launcher is absent. The existing Python debug/release entry points also work
 Default output: `target/x86_64-pc-windows-msvc/{debug,release}/resolibre-desktop.exe`.
 Custom Cargo output directories and invocation from another directory are supported.
 
-Windows playback registers a read-only libmpv stream over a retained file handle.
+For optional [network playback and runtime setup](../testing/smb-playback-validation.md), stage the network folder.
+
+Local playback registers a read-only libmpv stream over a retained file handle.
 Each stream gets an independent cursor through `ReOpenFile`; writes/deletion of
 an active source are denied. No original path enters libmpv commands. Device
 names, device namespaces and alternate data streams are rejected. Bounded

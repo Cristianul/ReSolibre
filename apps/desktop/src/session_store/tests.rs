@@ -364,3 +364,25 @@ fn failed_session_load_retains_reset_protection() {
     drop(corrupt);
     fs::remove_dir_all(path).unwrap();
 }
+
+/// Remote imports round-trip as validated references while embedded logins cannot be written.
+#[test]
+fn network_library_is_data_only() {
+    let mut saved = sample();
+    saved.audio.paths = vec![
+        "smb://nas/music/Ä.flac".into(),
+        "ftps://host/music/a.wav".into(),
+        "/local/next.mp3".into(),
+    ]
+    .into();
+    let bytes = format::encode(&saved).unwrap();
+    assert_eq!(format::decode(&bytes).unwrap(), saved);
+    for address in [
+        "ftp://host/../song.mp3",
+        "smb://user:pass@nas/music/song.mp3",
+        "http://host/t.mp3",
+    ] {
+        Arc::make_mut(&mut saved.audio.paths)[0] = address.into();
+        assert!(format::encode(&saved).is_err());
+    }
+}

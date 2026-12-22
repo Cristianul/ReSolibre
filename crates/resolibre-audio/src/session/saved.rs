@@ -8,7 +8,7 @@ use resolibre_core::session::Volume;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Local intent only: shared path storage changes on queue edits, never on playback ticks.
+/// Local paths and explicit network references: shared path storage changes on queue edits, never on playback ticks.
 #[derive(Clone, Default)]
 pub struct SavedSession {
     pub paths: Arc<[PathBuf]>,
@@ -22,7 +22,7 @@ pub struct SavedSession {
 }
 
 impl SavedSession {
-    /// Validates local references without touching media; missing files remain queue entries.
+    /// Validates saved references without touching media; missing files remain queue entries.
     pub fn validate(&self) -> Result<(), &'static str> {
         if !self.paths.is_empty() {
             validate_selection(&self.paths)?;
@@ -31,6 +31,9 @@ impl SavedSession {
             return Err("Invalid saved selection");
         }
         for path in self.paths.iter() {
+            if crate::network::valid_reference(path) {
+                continue;
+            }
             if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) {
                 return Err("Invalid saved local reference");
             }

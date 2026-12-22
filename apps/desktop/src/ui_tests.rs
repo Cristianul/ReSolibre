@@ -1219,3 +1219,225 @@ fn scan_gesture_uses_pressed_generation_and_cancels_on_disable() {
     assert_eq!(std::fs::read(&path).unwrap(), original);
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+/// Exercise the compiled network menu, private input dismissal and local validation feedback.
+#[cfg(target_os = "linux")]
+#[test]
+fn network_dialog_preserves_local_state() {
+    i_slint_backend_testing::init_no_event_loop();
+    let main = PlayerWindow::new().unwrap();
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    let controller = Rc::new(RefCell::new(presentation::Controller::new(session)));
+    presentation::connect(&main, &controller);
+    main.show().unwrap();
+    click(&main, "Application menu");
+    click(&main, "Open network track");
+    assert!(main.get_network_dialog());
+    assert!(
+        ElementHandle::find_by_accessible_label(&main, "Network file address")
+            .next()
+            .is_some()
+    );
+    let error = main.invoke_open_network(
+        "ftp://server/song.wav".into(),
+        "guest".into(),
+        "private".into(),
+    );
+    assert!(error.contains("ftps://"));
+    assert!(!error.contains("private"));
+    click(&main, "Cancel");
+    assert!(!main.get_network_dialog());
+    let snapshot = controller.borrow().snapshot();
+    assert!(snapshot.saved.paths.is_empty() && !snapshot.network);
+}
+
+/// Capture only the generated guest fixture when the isolated preview harness requests it.
+#[cfg(target_os = "linux")]
+fn network_preview(window: &PlaylistWindow, name: &str) {
+    let Some(directory) = std::env::var_os("RESOUL_PREVIEW_DIR") else {
+        return;
+    };
+    let pixels = window.window().take_snapshot().unwrap();
+    image::save_buffer(
+        std::path::PathBuf::from(directory).join(format!("network-{name}.png")),
+        pixels.as_bytes(),
+        pixels.width(),
+        pixels.height(),
+        image::ColorType::Rgba8,
+    )
+    .unwrap();
+}
+
+/// Drive real compiled controls through a generated guest track on the private loopback server.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run tools/check_network_playback.py --desktop on an X11 test display"]
+fn native_network_journey() {
+    use std::time::{Duration, Instant};
+    let port = std::env::var("RESOLIBRE_NETWORK_TEST_PORT")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    assert!(port > 1024);
+    crate::window_snap::select_x11().unwrap();
+    let main = PlayerWindow::new().unwrap();
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    let controller = Rc::new(RefCell::new(presentation::Controller::new(session)));
+    presentation::connect(&main, &controller);
+    let host = playlist_window::connect(
+        &main,
+        controller.borrow().import_inbox(),
+        Default::default(),
+    );
+    let timer = slint::Timer::default();
+    let start = Instant::now();
+    let weak = main.as_weak();
+    let mut step = 0;
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(100),
+        move || {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "network UI stage {step}"
+            );
+            let window = weak.upgrade().unwrap();
+            controller.borrow_mut().refresh(&window);
+            host.borrow().refresh(&window);
+            match step {
+                0 => {
+                    click(&window, "Application menu");
+                    step += 1;
+                }
+                1 => {
+                    click(&window, "Open network track");
+                    step += 1;
+                }
+                2 => {
+                    assert!(window.get_network_dialog());
+                    let text = format!("smb://127.0.0.1:{port}/music/long.wav");
+                    for key in text.chars() {
+                        let text: slint::SharedString = key.to_string().into();
+                        window
+                            .window()
+                            .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                                text: text.clone(),
+                            });
+                        window
+                            .window()
+                            .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+                    }
+                    step += 1;
+                }
+                3 => {
+                    click(&window, "Play network track");
+                    step += 1;
+                }
+                4 if window.get_playing() && window.get_can_seek() => {
+                    assert!(!window.get_network_dialog());
+                    assert_eq!(window.get_track_title(), "Network track");
+                    click(&window, "Pause");
+                    step += 1;
+                }
+                5 if window.get_state_label().starts_with("Paused") => {
+                    let slider =
+                        ElementHandle::find_by_accessible_label(&window, "Playback position")
+                            .next()
+                            .unwrap();
+                    slider.set_accessible_value("103");
+                    step += 1;
+                }
+                6 if (window.get_position() - 103.).abs() < 0.5 => {
+                    click(&window, "Play");
+                    step += 1;
+                }
+                7 if window.get_playing() => {
+                    click(&window, "Stop");
+                    step += 1;
+                }
+                8 if window.get_state_label().starts_with("Stopped") => {
+                    let view = controller.borrow().snapshot();
+                    assert!(!view.network && view.saved.paths.is_empty() && view.tracks.is_empty());
+                    host.borrow_mut().show(&window, &host).unwrap();
+                    step += 1;
+                }
+                9 => {
+                    let library = host.borrow().test_window();
+                    network_preview(&library, "closed");
+                    click(&library, "Open network browser");
+                    step += 1;
+                }
+                10 => {
+                    let library = host.borrow().test_window();
+                    assert!(library.get_network_open());
+                    for key in format!("smb://127.0.0.1:{port}/music/").chars() {
+                        let text: slint::SharedString = key.to_string().into();
+                        library
+                            .window()
+                            .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+                                text: text.clone(),
+                            });
+                        library
+                            .window()
+                            .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+                    }
+                    network_preview(&library, "login");
+                    click(&library, "Browse network folder");
+                    step += 1;
+                }
+                11 if !window.get_network_location().is_empty() => {
+                    let library = host.borrow().test_window();
+                    network_preview(&library, "listing");
+                    let entry = ElementHandle::find_by_accessible_label(&library, "Album")
+                        .next()
+                        .unwrap();
+                    let position = entry.absolute_position();
+                    let start = slint::LogicalPosition::new(position.x + 35., position.y + 10.);
+                    let end = slint::LogicalPosition::new(start.x, 300.);
+                    pointer(&library, start, "move");
+                    pointer(&library, start, "down");
+                    pointer(&library, end, "move");
+                    network_preview(&library, "drop");
+                    pointer(&library, end, "up");
+                    step += 1;
+                }
+                12 if window.get_tracks().row_count() == 2 => {
+                    assert!(!window.get_playing());
+                    let library = host.borrow().test_window();
+                    library.invoke_network_action(NetworkAction::Open, 0);
+                    step += 1;
+                }
+                13 if window.get_network_location().ends_with("/Album/") => {
+                    let library = host.borrow().test_window();
+                    network_preview(&library, "album");
+                    click(&library, "Import current folder");
+                    step += 1;
+                }
+                14 if window.get_drop_menu() => {
+                    let library = host.borrow().test_window();
+                    assert!(library.get_drop_menu());
+                    library.invoke_drop_choice(-1);
+                    host.borrow().refresh(&window);
+                    assert_eq!(window.get_tracks().row_count(), 2);
+                    click(&library, "Parent folder");
+                    step += 1;
+                }
+                15 if window.get_network_location().ends_with("/music/") => {
+                    let library = host.borrow().test_window();
+                    click(&library, "Close network browser");
+                    library.invoke_select_track(window.get_tracks().row_data(0).unwrap().id);
+                    step += 1;
+                }
+                16 if window.get_playing() => {
+                    assert!(controller.borrow().snapshot().network);
+                    assert_eq!(window.get_track_title(), "First.wav");
+                    host.borrow_mut().close();
+                    controller.borrow_mut().close();
+                    step += 1;
+                }
+                _ => {}
+            }
+        },
+    );
+    main.run().unwrap();
+}

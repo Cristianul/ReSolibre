@@ -146,6 +146,7 @@ impl MetadataRuntime {
                 let entries = queue
                     .entries()
                     .iter()
+                    .filter(|entry| !crate::network::is_remote(&entry.source))
                     .map(|entry| (entry.id, entry.source.clone()))
                     .collect();
                 self.warmup = Job::warm(entries, config.clone()).ok();
@@ -250,16 +251,20 @@ impl MetadataRuntime {
                 }
             }
         }
-        let current = queue.current().filter(|_| !self.cover_attempted);
+        let local = |index: &usize| !crate::network::is_remote(&queue.entries()[*index].source);
+        let current = queue
+            .current()
+            .filter(local)
+            .filter(|_| !self.cover_attempted);
         let preview = self
             .preview
             .filter(|_| !self.preview_attempted)
-            .and_then(|id| queue.index_of(id));
+            .and_then(|id| queue.index_of(id))
+            .filter(local);
         let index = current.or(preview).or_else(|| {
-            queue
-                .entries()
-                .iter()
-                .position(|entry| !self.labels.contains_key(&entry.id))
+            queue.entries().iter().position(|entry| {
+                !self.labels.contains_key(&entry.id) && !crate::network::is_remote(&entry.source)
+            })
         });
         let Some(index) = index else {
             return;

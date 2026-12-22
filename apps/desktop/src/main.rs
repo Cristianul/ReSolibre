@@ -42,7 +42,7 @@ mod scrub_tests;
 #[cfg(test)]
 mod visual_tests;
 
-#[cfg(target_env = "gnu")]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 #[path = "../../../crates/resolibre-audio/examples/support/process_memory.rs"]
 mod process_memory;
 
@@ -58,12 +58,13 @@ slint::include_modules!();
 /// Applies process policy before toolkit threads, or runs the isolated chooser helper.
 fn main() -> ExitCode {
     // SAFETY: this entry point has not started toolkit, picker or worker threads.
-    #[cfg(target_env = "gnu")]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     if let Err(error) = unsafe { process_memory::configure() } {
         eprintln!("error: {error}");
         return ExitCode::FAILURE;
     }
-    let mut use_x11 = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
+    let mut use_x11 = cfg!(target_os = "linux")
+        && std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
     let mut arguments = std::env::args_os().skip(1);
     if let Some(argument) = arguments.next() {
         if let Some(kind) = picker::Kind::from_argument(&argument) {

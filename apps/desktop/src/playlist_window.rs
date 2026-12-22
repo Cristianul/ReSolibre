@@ -38,6 +38,18 @@ impl PlaylistHost {
         }
         let window = new_window().map_err(|_| "Cannot create library window")?;
         let weak = main.as_weak();
+        window.on_network_connect(move |address, user, password, play| {
+            if let Some(main) = weak.upgrade() {
+                main.invoke_network_connect(address, user, password, play);
+            }
+        });
+        let weak = main.as_weak();
+        window.on_network_action(move |action, index| {
+            if let Some(main) = weak.upgrade() {
+                main.invoke_network_action(action, index);
+            }
+        });
+        let weak = main.as_weak();
         window.on_open_files(move || {
             if let Some(main) = weak.upgrade() {
                 main.invoke_open_files();
@@ -232,6 +244,9 @@ impl PlaylistHost {
         if let Some(window) = self.window.as_ref() {
             let position = self.snapping.borrow().position(window.window());
             window.invoke_cancel_interaction();
+            if window.get_network_open() {
+                window.invoke_close_browser();
+            }
             window.set_motion_enabled(false);
             window.hide().map_err(|_| "Cannot hide library window")?;
             if self.placement_attempts.get() == 0 || self.saved_position.is_none() {
@@ -282,6 +297,11 @@ impl PlaylistHost {
         window.set_drop_x(main.get_drop_x());
         window.set_drop_y(main.get_drop_y());
         window.set_import_status(main.get_import_status());
+        window.set_network_rows(main.get_network_rows());
+        window.set_network_location(main.get_network_location());
+        window.set_network_message(main.get_network_message());
+        window.set_network_busy(main.get_network_busy());
+        window.set_network_up(main.get_network_up());
         window.set_tracks(main.get_tracks());
         window.set_analysis_states(main.get_analysis_states());
         window.set_analysis_busy(main.get_analysis_busy());

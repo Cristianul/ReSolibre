@@ -13,9 +13,10 @@ Named playlists/catalog, M3U, credentials, playback position/history or
 
 ## Current Behavior
 
-Desktop automatically preserves volume, ordered local queue (including duplicate
+Desktop automatically preserves volume, ordered queue (including duplicate
 occurrences), selection, Shuffle/Repeat and active EQ: all ten gains,
 manual preamp/bypass, TRIM/FADE/MIX, theme, EQ/Library visibility and [media settings](system-media.md). Restart never opens media or plays. Explicit Play starts the retained track from zero.
+[Imported network addresses](network-playback.md) require explicit reconnection after restart. Logins are never stored.
 Missing references remain; playback revalidates them read-only. Empty queues/mute
 are saved. [Metadata](track-metadata.md) restores separately in a background batch.
 [Processing bounds](playback-edges.md) are recomputed, never persisted.
@@ -32,7 +33,7 @@ filesystem/native stalls have no hard cancellation bound.
 
 ## Key Files
 
-- `crates/resolibre-audio/src/session/saved.rs`: validated local intent, redacted Debug.
+- `crates/resolibre-audio/src/session/saved.rs`: validated queue intent, redacted Debug.
 - `session/mod.rs`, `session/worker.rs` in that crate: initial restore and observations.
 - `apps/desktop/src/session_store.rs`, `session_store/format.rs`: owned jobs and format.
 - `apps/desktop/src/profile_storage.rs`: shared bounded/private I/O, also used by presets.
@@ -57,7 +58,7 @@ Windows wire bounds allow twice the native encoded path bytes.
 `session-v1.bin` holds v5 (v1–v4: tray and sharing on; v1–v3: MIX off; v1/v2: Green, panels visible; v1: processing off) and
 length-prefixed raw paths, separately from portable named EQ presets.
 Bounds: 1024 occurrences, 4096 bytes/path, 1 MiB total paths, 1,052,807-byte file.
-Decode rejects paths with NULs/relative roots, invalid selections/modes, nonfinite/out-of-range
+Decode rejects NULs, local relative paths, malformed network references, invalid selections/modes, nonfinite/out-of-range
 gains, unknown fields/versions and trailing bytes before accepting any state.
 
 Unix transactions use mode 0600, atomic rename, file and directory sync.

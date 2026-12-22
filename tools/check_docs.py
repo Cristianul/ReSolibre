@@ -175,6 +175,10 @@ READING_FLOWS = {
         "docs/plans/local-desktop-player-plan.md",
         "docs/design/compact-player.md",
     ),
+    "network-playback": CORE_CONTEXT + DESKTOP_CONTEXT + VERIFICATION + (
+        ARCH + "features/network-playback.md",
+        "docs/testing/smb-playback-validation.md",
+    ),
     "smb-playback-plan": CORE_CONTEXT + VERIFICATION + (
         TARGET + "library-and-sources.md",
         "docs/plans/smb-playback-plan.md",

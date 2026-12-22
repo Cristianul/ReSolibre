@@ -117,8 +117,16 @@ impl Frame {
             generation: state.generation,
             id: label.id,
         });
+        let track = if state.network {
+            Some(Track {
+                generation: state.generation,
+                id: 0,
+            })
+        } else {
+            track
+        };
         let duration = micros(duration);
-        let publish = track.is_some() && share;
+        let publish = track.is_some() && share && !state.network;
         Self {
             track,
             tags: publish.then(|| tags.clone()),
@@ -128,7 +136,7 @@ impl Frame {
             playing: state.state == SessionState::Playing,
             paused: state.state == SessionState::Paused,
             seekable: track.is_some() && seekable && duration > 0,
-            playable: !state.tracks.is_empty(),
+            playable: state.network || !state.tracks.is_empty(),
             previous: state.can_previous,
             next: state.can_next,
             volume: state.volume.percent() / 100.0,

@@ -68,10 +68,9 @@ before a web stack is selected. Do not require an IDE-specific build path.
 5. Accept integrated everyday local use, including playback during scans, queue
    restoration, device/file recovery and original safety. Minimal controls alone do not
    complete this gate; see the [roadmap](../../plans/product-roadmap.md).
-6. Add Jellyfin browse/play, preserving local behavior
-   and validating source isolation, recovery and bounded network work.
-7. Then prove direct SMB reads/seek/cancellation and integrate the remote source,
-   preserving local behavior. Neither remote source is prerequisite to local gates.
+6. Direct SMB and FTP playback proceeds alongside local work. Verify source
+   isolation, recovery, cancellation and bounded reads before release.
+7. Add Jellyfin browse/play after local acceptance.
 8. Packaging/test matrix and reproducible release evidence.
 
 Reevaluate playlists after Jellyfin; implement only if needed, otherwise defer.
@@ -83,7 +82,7 @@ internet access follow their explicitly scoped phases.
 
 The additive [product roadmap](../../plans/product-roadmap.md) sequences new
 processing, analysis and connected features. Desired does not mean required in
-the first release. Preserve these gates and the deferred SMB plan's bounded scope.
+the first release. Preserve these gates and the active SMB plan's bounded scope.
 
 ## Documentation lifecycle
 

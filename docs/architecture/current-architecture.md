@@ -1,10 +1,9 @@
 # Current architecture
 
-Rust workspace: portable core, local SQLite cache, libmpv/session adapter, Slint UI.
-Core excludes GUI/native dependencies. Each worker owns its read-only file/engine.
-Local transport, queue, EQ/presets and restoration work; restore never autoplays.
-Catalog, named playlists and SMB remain planned. Native cleanup has no hard deadline;
-device latency is unproven.
+Portable Rust core, SQLite cache, libmpv session and Slint UI. Workers own
+read-only inputs. Local transport, EQ and queue restore work without autoplay.
+Linux and Windows add [SMB/FTP browsing, imports and playback](features/network-playback.md). Catalog and playlists
+remain planned. Device latency and hard cleanup deadlines remain unproven.
 
 [Playback](features/local-playback.md), [UI](features/local-desktop-player.md),
 [Windows](../development/windows-native.md), [live bars](features/live-spectrum.md).

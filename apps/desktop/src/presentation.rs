@@ -9,6 +9,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+mod browser;
+use browser::DropBatch;
 mod presets;
 mod reset;
 
@@ -25,7 +27,8 @@ pub struct Controller {
     preset_draft: Option<resolibre_core::equalizer::Equalizer>,
     picker: Option<Picker>,
     imports: crate::file_import::Importer,
-    dropped: Option<crate::file_import::Ready>,
+    dropped: Option<DropBatch>,
+    browser: browser::Browser,
     expected_revision: u64,
     queue_revision: u64,
     analysis_pending: usize,
@@ -58,6 +61,7 @@ impl Controller {
             picker: None,
             imports: Default::default(),
             dropped: None,
+            browser: Default::default(),
             expected_revision: 0,
             queue_revision: 0,
             analysis_marks: Default::default(),
@@ -272,6 +276,7 @@ impl Controller {
             self.preset_export = None;
             self.preset_draft = None;
             self.dropped = None;
+            self.browser.cancel();
             self.imports.close();
         }
     }
@@ -297,7 +302,7 @@ impl Controller {
 
         if let Some(started) = self.close_started {
             window.set_drop_menu(false);
-            let imports_finished = self.imports.close();
+            let imports_finished = self.imports.close() && self.browser.finished();
             if self.restoring() || snapshot.revision < self.expected_revision {
                 window.set_error_message("Finishing session changes…".into());
                 return;
@@ -342,6 +347,7 @@ impl Controller {
         self.poll_picker(window);
         if !self.restoring() && self.picker.is_none() && snapshot.revision >= self.expected_revision
         {
+            self.poll_browser(window);
             self.poll_import(window);
         }
         let snapshot = self.session.snapshot();
@@ -416,21 +422,12 @@ impl Controller {
                     self.imports.finish();
                 }
                 Ok(ready) => {
-                    self.local_error = None;
-                    window.set_drop_playlist(
-                        ready.target == crate::file_import::Target::Playlist
-                            && window.get_playlist_visible(),
+                    self.offer_drop(
+                        window,
+                        DropBatch::Local(ready.selection.paths),
+                        ready.target == crate::file_import::Target::Playlist,
+                        ready.position,
                     );
-                    window.set_drop_x(ready.position.0);
-                    window.set_drop_y(ready.position.1);
-                    self.dropped = Some(ready);
-                    if self.session.snapshot().tracks.is_empty() {
-                        self.choose_drop(window, 0);
-                    } else {
-                        window.set_drop_menu(true);
-                        window
-                            .set_import_status("Add dropped music or replace the library?".into());
-                    }
                 }
                 Err(error) => {
                     eprintln!("warn: {error}");
@@ -444,6 +441,27 @@ impl Controller {
             window.set_import_status("Reading dropped files and folders…".into());
         }
         window.set_picking(self.imports.reserved());
+    }
+
+    /// Keep native drops and browser drags on the same confirmation and cancellation path.
+    fn offer_drop(
+        &mut self,
+        window: &PlayerWindow,
+        batch: DropBatch,
+        library: bool,
+        position: (f32, f32),
+    ) {
+        self.local_error = None;
+        window.set_drop_playlist(library && window.get_playlist_visible());
+        window.set_drop_x(position.0);
+        window.set_drop_y(position.1);
+        self.dropped = Some(batch);
+        if self.session.snapshot().tracks.is_empty() {
+            self.choose_drop(window, 0);
+        } else {
+            window.set_drop_menu(true);
+            window.set_import_status("Add dropped music or replace the library?".into());
+        }
     }
 
     /// Consumes one menu decision through shared session commands; dismissal changes nothing.
@@ -464,10 +482,13 @@ impl Controller {
         if choice == -1 {
             return;
         }
-        let command = if choice == 1 {
-            Command::Replace(ready.selection.paths)
-        } else {
-            Command::Add(ready.selection.paths)
+        let command = match ready {
+            DropBatch::Local(paths) if choice == 1 => Command::Replace(paths),
+            DropBatch::Local(paths) => Command::Add(paths),
+            DropBatch::Network(batch) => Command::ImportNetwork {
+                batch,
+                replace: choice == 1,
+            },
         };
         self.submit(window, command);
     }
@@ -517,7 +538,9 @@ fn show_snapshot(window: &PlayerWindow, snapshot: &Snapshot) {
     crate::playback_edges::show(window, snapshot);
     let incoming = snapshot.audible_next;
     let display_next = snapshot.display_next && incoming.is_some();
-    if let Some(track) = snapshot
+    if snapshot.network && snapshot.current.is_none() {
+        window.set_track_title("Network track".into());
+    } else if let Some(track) = snapshot
         .current
         .and_then(|index| snapshot.tracks.get(index))
     {
@@ -544,6 +567,16 @@ fn show_snapshot(window: &PlayerWindow, snapshot: &Snapshot) {
         SessionState::Ended => "Playback finished · Play to restart",
         SessionState::Failed => "Playback failed · Play to retry, or choose another track",
     };
+    let label = if snapshot.network {
+        match snapshot.state {
+            SessionState::Loading => "Connecting to network audio…",
+            SessionState::Playing => "Playing · Network audio",
+            SessionState::Paused => "Paused · Network audio",
+            _ => label,
+        }
+    } else {
+        label
+    };
     let label = match snapshot.scanning {
         Some(resolibre_core::session::ScanDirection::Forward) => "Scanning forward · 3×",
         Some(resolibre_core::session::ScanDirection::Backward) => "Scanning backward · 3×",
@@ -559,7 +592,7 @@ fn show_snapshot(window: &PlayerWindow, snapshot: &Snapshot) {
     window.set_state_label(label.into());
     crate::track_info::show(window, snapshot);
     window.set_playing(snapshot.state == SessionState::Playing);
-    window.set_can_play(!snapshot.tracks.is_empty());
+    window.set_can_play(snapshot.network || !snapshot.tracks.is_empty());
     window.set_can_seek(if display_next {
         incoming.is_some_and(|next| next.seekable)
     } else {
@@ -637,6 +670,26 @@ fn transport(
 
 /// Wires controls once; changing lower panels never reconstructs the session.
 pub fn connect(window: &PlayerWindow, controller: &Rc<RefCell<Controller>>) {
+    {
+        browser::connect(window, controller);
+        window.set_network_available(true);
+        let owner = Rc::downgrade(controller);
+        let weak = window.as_weak();
+        window.on_open_network(move |address, user, password| {
+            let (Some(window), Some(owner)) = (weak.upgrade(), owner.upgrade()) else {
+                return "Session unavailable".into();
+            };
+            match resolibre_audio::network::NetworkTrack::new(&address, &user, &password) {
+                Ok(track) => {
+                    owner
+                        .borrow_mut()
+                        .submit(&window, Command::OpenNetwork(track));
+                    "".into()
+                }
+                Err(message) => message.into(),
+            }
+        });
+    }
     let reset_window = window.as_weak();
     let reset_controller = controller.clone();
     window.on_reset_application(move || {

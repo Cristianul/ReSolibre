@@ -8,7 +8,7 @@ interface and control over how it sounds.
 ## Product direction
 
 - Linux first: Fedora, Debian and Ubuntu; native Windows x64 builds are available as a prototype.
-- Local player features/library first; then Jellyfin, SMB and Navidrome.
+- Linux and Windows support [network browsing, imports and playback](docs/architecture/features/network-playback.md) over SMB, FTP and FTPS. Jellyfin and Navidrome follow later.
 - Compact Winamp-inspired and modern library layouts sharing one playback
   session, queue and equalizer.
 - ReSolibre skin packages and classic Winamp `.wsz` compatibility near the end.
@@ -41,7 +41,7 @@ deletion will be explicit, confirmed workflows.
 - [Test and performance plan](docs/testing/test-plan.md)
 - [Agent/contributor rules](AGENTS.md)
 
-The local player uses Rust, libmpv and Slint; libsmb2 and SQLite are later adapters.
+Local playback uses Rust, libmpv, Slint and SQLite. Network playback uses an isolated Python reader and SMB also needs libsmb2. See [runtime setup](docs/testing/smb-playback-validation.md).
 Full UI/skin feasibility remains open. Core builds without GUI/native dependencies;
 the desktop dependencies are pinned in Cargo.lock. Ordinary use leaves music intact.
 

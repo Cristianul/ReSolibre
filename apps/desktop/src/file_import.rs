@@ -149,6 +149,15 @@ impl Importer {
         }
     }
 
+    /// Reserve the same decision slot for a completed browser import.
+    pub fn reserve(&self) -> bool {
+        if self.reserved() {
+            return false;
+        }
+        self.inbox.borrow_mut().busy = true;
+        true
+    }
+
     /// Clears menu/batch state after the owner has handled the result.
     pub fn finish(&mut self) {
         self.inbox.borrow_mut().clear();

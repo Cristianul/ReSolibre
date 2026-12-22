@@ -18,6 +18,8 @@ struct Worker {
     shared: Arc<Shared>,
     output: AudioOutput,
     queue: Queue<PathBuf>,
+    // Occurrence IDs survive reordering. No login is ever looked up by a filename alone.
+    connections: std::collections::HashMap<u64, crate::network::Directory>,
     player: Option<LocalPlayer>,
     edges: super::edges::EdgeRuntime,
     analysis: super::analysis::AnalysisRuntime,
@@ -48,6 +50,7 @@ pub(super) fn run(
     let mut worker = Worker {
         shared,
         output,
+        connections: Default::default(),
         queue: Queue::with_seed(RandomState::new().hash_one("ReSolibre playback order")),
         player: None,
         edges: super::edges::EdgeRuntime::default(),
@@ -88,8 +91,10 @@ pub(super) fn run(
         if let Err(error) = worker.tick() {
             worker.fail(error.to_string());
         }
-        worker.tick_analysis();
-        worker.tick_mix();
+        if !worker.snapshot.network {
+            worker.tick_analysis();
+            worker.tick_mix();
+        }
         worker.publish();
         let mailbox = worker
             .shared
@@ -168,6 +173,11 @@ impl Worker {
         self.snapshot.can_previous = self.snapshot.display_next || restarts || has_previous;
         self.snapshot.previous_navigates =
             self.snapshot.display_next || (!restarts && has_previous);
+        if self.snapshot.network && self.snapshot.current.is_none() {
+            self.snapshot.can_previous = false;
+            self.snapshot.can_next = false;
+            self.snapshot.previous_navigates = false;
+        }
         *self
             .shared
             .snapshot
@@ -221,7 +231,12 @@ impl Worker {
             } else {
                 (view.current, view.position, view.duration, view.seekable)
             };
-        if !seekable || index.and_then(|i| view.tracks.get(i)).map(|track| track.id) != Some(id) {
+        let current_id = if view.network {
+            Some(0)
+        } else {
+            index.and_then(|i| view.tracks.get(i)).map(|track| track.id)
+        };
+        if !seekable || current_id != Some(id) {
             return Ok(());
         }
         let target = if relative {
@@ -279,6 +294,25 @@ impl Worker {
                     seconds: (position + f64::from(seconds)).max(0.0),
                 });
             }
+            return Ok(());
+        }
+        let preview_navigation =
+            self.snapshot.current.is_none() && matches!(command, Command::Next | Command::Previous);
+        if self.snapshot.network
+            && (preview_navigation
+                || matches!(
+                    command,
+                    Command::Scan { .. }
+                        | Command::Analyze { .. }
+                        | Command::ViewAnalysis { .. }
+                        | Command::AnalyzeAll
+                        | Command::AnalyzeTrack { .. }
+                        | Command::InspectTrack { .. }
+                        | Command::SetMix(_)
+                        | Command::Edges(_)
+                ))
+        {
+            self.snapshot.error = Some("Stop network playback to use local track controls".into());
             return Ok(());
         }
         self.prepare_mix_command(&command)
@@ -343,6 +377,36 @@ impl Worker {
                 self.snapshot.position = Some(0.0);
                 self.refresh_queue();
             }
+            Command::OpenNetwork(track) => self.open_network(track, None, false)?,
+            Command::ImportNetwork { batch, replace } => {
+                let first = if replace {
+                    0
+                } else {
+                    self.queue.entries().len()
+                };
+                if replace {
+                    self.replace_paths(batch.paths);
+                } else {
+                    self.add_paths(batch.paths, false)?;
+                }
+                if self.snapshot.error.is_none() {
+                    for entry in &self.queue.entries()[first..] {
+                        self.connections.insert(entry.id, batch.folder.clone());
+                    }
+                }
+            }
+            Command::Reconnect(folder) => {
+                for entry in self.queue.entries() {
+                    if folder.contains(&entry.source)
+                        && self
+                            .connections
+                            .get(&entry.id)
+                            .is_none_or(|active| active.same_user(&folder))
+                    {
+                        self.connections.insert(entry.id, folder.clone());
+                    }
+                }
+            }
             Command::Open(paths) => self.add_paths(paths, true)?,
             Command::Add(paths) => self.add_paths(paths, false)?,
             Command::Replace(paths) => self.replace_paths(paths),
@@ -378,6 +442,7 @@ impl Worker {
                     .map_err(str::to_owned)?;
             }
             Command::Stop => {
+                self.leave_network();
                 self.analysis.cancel(&mut self.snapshot);
                 self.rhythm.cancel();
                 self.edges.reset();
@@ -567,6 +632,7 @@ impl Worker {
             return;
         }
 
+        self.leave_network();
         self.edges.reset();
         self.snapshot.edge_status = super::EdgeStatus::Off;
         self.previous_restart_requested = None;
@@ -585,6 +651,8 @@ impl Worker {
 
     /// Rebuilds labels only after edits; all consumers observe the same core-owned order.
     fn refresh_queue(&mut self) {
+        self.connections
+            .retain(|id, _| self.queue.index_of(*id).is_some());
         self.metadata.retain(&self.queue, &mut self.snapshot);
         self.snapshot.saved.paths = self
             .queue
@@ -606,7 +674,11 @@ impl Worker {
             })
             .collect::<Vec<_>>()
             .into();
-        self.snapshot.current = self.queue.current();
+        self.snapshot.current = if self.snapshot.network && self.snapshot.current.is_none() {
+            None
+        } else {
+            self.queue.current()
+        };
     }
 
     /// Executes shared queue actions; moving/removing another row never reloads audio.
@@ -632,11 +704,13 @@ impl Worker {
                 }
             }
             QueueAction::Remove(id) => {
-                let removed_current = self.queue.current_id() == Some(id);
+                let removed_current =
+                    self.snapshot.current.is_some() && self.queue.current_id() == Some(id);
                 if !self.queue.remove(id) {
                     return Ok(());
                 }
                 if removed_current {
+                    self.leave_network();
                     self.edges.reset();
                     self.snapshot.edge_status = super::EdgeStatus::Off;
                     self.previous_restart_requested = None;
@@ -669,14 +743,83 @@ impl Worker {
         self.open_current(paused)
     }
 
+    /// Suspend local-only work for a temporary preview or an imported queue occurrence.
+    fn open_network(
+        &mut self,
+        track: crate::network::NetworkTrack,
+        index: Option<usize>,
+        paused: bool,
+    ) -> Result<(), String> {
+        self.apply(Command::Stop)?;
+        self.analysis.reset(&mut self.snapshot);
+        self.metadata.select(None, &mut self.snapshot);
+        self.snapshot.tags = Arc::default();
+        self.snapshot.cover = None;
+        self.snapshot.cover_revision += 1;
+        self.snapshot.network = true;
+        self.snapshot.current = index;
+        self.snapshot.generation += 1;
+        self.snapshot.duration = None;
+        self.snapshot.stream_info = None;
+        self.snapshot.live_spectrum = None;
+        self.snapshot.rhythm = super::RhythmStatus::Unavailable;
+        self.snapshot.next_rhythm = None;
+        self.snapshot.mix_status = super::MixStatus::Off;
+        self.snapshot.state = SessionState::Loading;
+        self.paused = paused;
+        self.spectrum_failed = false;
+        self.info_refresh = None;
+        self.info_warning_logged = false;
+        self.publish();
+        self.player = Some(
+            LocalPlayer::open_network(
+                track,
+                self.output,
+                self.snapshot.volume,
+                self.snapshot.equalizer,
+            )
+            .map_err(|e| e.to_string())?,
+        );
+        self.amplitude = self.snapshot.volume.amplitude();
+        self.audio_wait_started = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Return to the queue selection. Temporary access ends with its player.
+    fn leave_network(&mut self) {
+        if !self.snapshot.network {
+            return;
+        }
+        self.snapshot.network = false;
+        self.snapshot.generation += 1;
+        self.snapshot.current = self.queue.current();
+        self.snapshot.duration = None;
+        self.snapshot.position = Some(0.0);
+        self.snapshot.stream_info = None;
+        self.snapshot.eq_sample_rate = 0;
+        self.metadata
+            .select(self.queue.current_id(), &mut self.snapshot);
+    }
+
     /// Loads the core's already-selected target without recording navigation twice.
     fn open_current(&mut self, paused: bool) -> Result<(), String> {
+        self.leave_network();
         self.analysis.reset(&mut self.snapshot);
         self.snapshot.rhythm = super::RhythmStatus::Detecting;
         self.snapshot.next_rhythm = None;
         let Some(index) = self.queue.current() else {
             return Ok(());
         };
+        let entry = &self.queue.entries()[index];
+        if crate::network::is_remote(&entry.source) {
+            self.snapshot.current = Some(index);
+            let folder = self
+                .connections
+                .get(&entry.id)
+                .ok_or("Reconnect the network folder from Library → Network")?;
+            let track = folder.resolve(&entry.source)?;
+            return self.open_network(track, Some(index), paused);
+        }
         self.metadata
             .select(self.queue.current_id(), &mut self.snapshot);
         self.metadata.reload(&mut self.snapshot);
@@ -792,7 +935,9 @@ impl Worker {
         if self.cancelled() {
             return Ok(());
         }
-        self.metadata.tick(&self.queue, &mut self.snapshot);
+        if !self.snapshot.network {
+            self.metadata.tick(&self.queue, &mut self.snapshot);
+        }
         // Continue gain intent while idle/paused/loading; no UI timer or command flood.
         let volume_elapsed = self.volume_tick.elapsed();
         self.volume_tick = Instant::now();
@@ -811,6 +956,15 @@ impl Worker {
                 self.loaded = true;
             }
             Some(PlaybackEvent::Ended) => {
+                if self.snapshot.network && self.snapshot.current.is_none() {
+                    self.player = None;
+                    self.loaded = false;
+                    self.snapshot.seekable = false;
+                    self.leave_network();
+                    self.snapshot.state = SessionState::Stopped;
+                    return Ok(());
+                }
+                self.leave_network();
                 if self.promote_mix()? {
                     return Ok(());
                 }
@@ -871,7 +1025,9 @@ impl Worker {
             return Ok(());
         }
         self.audio_wait_started = None;
-        self.edges.prepare(player, &mut self.snapshot)?;
+        if !self.snapshot.network {
+            self.edges.prepare(player, &mut self.snapshot)?;
+        }
         if player.equalizer_rate() == 0 {
             // Initial TRIM or an excluded live edge sought; wait for its replacement graph.
             self.check_audio_wait();
@@ -928,6 +1084,7 @@ impl Worker {
 
     /// Logs one safe failure where handled and retains the selected queue occurrence.
     fn fail(&mut self, message: String) {
+        self.leave_network();
         eprintln!("error: {message}");
         self.rhythm.cancel();
         self.analysis.cancel(&mut self.snapshot);
