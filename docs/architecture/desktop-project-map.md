@@ -12,6 +12,7 @@
 | [Window hosts](features/detachable-playlist.md) | Grouping |
 | [Import](features/local-file-import.md) | Import |
 | [UI](../../apps/desktop/ui/player.slint) | [Analysis](features/track-analysis.md)/[batch](features/library-analysis.md) |
+| [Media](features/system-media.md) | Tray |
 | [Shortcuts](features/keyboard-shortcuts.md) | Keys |
 | Controls | [Gestures](features/playlist-interactions.md)/[search](features/library-search.md) |
 | [Style](features/player-appearance.md) | [Tags](features/track-metadata.md); [info](features/track-information.md) |

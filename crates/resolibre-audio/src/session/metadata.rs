@@ -94,6 +94,11 @@ impl MetadataRuntime {
             && current == self.preview
             && self.preview_attempted
             && !snapshot.next_cover_pending;
+        snapshot.tags = if current == self.preview {
+            std::mem::take(&mut snapshot.next_tags)
+        } else {
+            Arc::default()
+        };
         snapshot.cover = if current == self.preview {
             snapshot.next_cover.take()
         } else {
@@ -117,6 +122,7 @@ impl MetadataRuntime {
         }
         self.preview = next;
         self.preview_attempted = false;
+        snapshot.next_tags = Arc::default();
         snapshot.next_cover = None;
         snapshot.next_cover_pending = next.is_some();
         snapshot.next_cover_revision += 1;
@@ -126,6 +132,7 @@ impl MetadataRuntime {
     pub fn reload(&mut self, snapshot: &mut Snapshot) {
         self.pending = None;
         self.cover_attempted = false;
+        snapshot.tags = Arc::default();
         snapshot.cover = None;
         snapshot.cover_pending = self.current.is_some();
         snapshot.cover_revision += 1;
@@ -210,9 +217,11 @@ impl MetadataRuntime {
                             },
                         );
                         if cover && self.current == Some(id) {
+                            snapshot.tags = Arc::new(details.tags.clone());
                             snapshot.cover = details.cover.clone();
                         }
                         if cover && self.preview == Some(id) {
+                            snapshot.next_tags = Arc::new(details.tags);
                             snapshot.next_cover = details.cover;
                         }
                     }

@@ -12,12 +12,16 @@ use std::path::PathBuf;
 
 pub(super) const MAX_BYTES: u64 = (path_encoding::MAX_SELECTION_BYTES
     + MAX_QUEUE_ITEMS * 4
-    + 133
+    + 135
     + if cfg!(windows) { 8 } else { 0 }) as u64;
 #[cfg(unix)]
-const MAGIC: &[u8] = b"ReSolibre-Session-4\n";
+const MAGIC: &[u8] = b"ReSolibre-Session-5\n";
 #[cfg(windows)]
-const MAGIC: &[u8] = b"ReSolibre-Windows-Session-4\n";
+const MAGIC: &[u8] = b"ReSolibre-Windows-Session-5\n";
+#[cfg(unix)]
+const V4_MAGIC: &[u8] = b"ReSolibre-Session-4\n";
+#[cfg(windows)]
+const V4_MAGIC: &[u8] = b"ReSolibre-Windows-Session-4\n";
 #[cfg(unix)]
 const V3_MAGIC: &[u8] = b"ReSolibre-Session-3\n";
 #[cfg(windows)]
@@ -73,6 +77,8 @@ pub(super) fn encode(stored: &StoredSession) -> Result<Vec<u8>, &'static str> {
     bytes.push(u8::from(stored.interface.equalizer_visible));
     bytes.push(u8::from(stored.interface.library_visible));
     bytes.push(u8::from(saved.mix_enabled));
+    bytes.push(u8::from(stored.interface.close_to_tray));
+    bytes.push(u8::from(stored.interface.share_media));
     Ok(bytes)
 }
 
@@ -80,6 +86,7 @@ pub(super) fn encode(stored: &StoredSession) -> Result<Vec<u8>, &'static str> {
 pub(super) fn decode(bytes: &[u8]) -> Result<StoredSession, &'static str> {
     if bytes.len() as u64 > MAX_BYTES
         || !(bytes.starts_with(MAGIC)
+            || bytes.starts_with(V4_MAGIC)
             || bytes.starts_with(V3_MAGIC)
             || bytes.starts_with(V2_MAGIC)
             || bytes.starts_with(LEGACY_MAGIC))
@@ -146,20 +153,26 @@ pub(super) fn decode(bytes: &[u8]) -> Result<StoredSession, &'static str> {
         };
         PlaybackEdges { trim, fade }
     };
-    let interface = if bytes.starts_with(MAGIC) || bytes.starts_with(V3_MAGIC) {
-        InterfaceState {
-            spectrum: reader.boolean()?,
-            equalizer_visible: reader.boolean()?,
-            library_visible: reader.boolean()?,
-        }
-    } else {
-        InterfaceState::default()
-    };
-    let mix_enabled = if bytes.starts_with(MAGIC) {
+    let mut interface =
+        if bytes.starts_with(MAGIC) || bytes.starts_with(V4_MAGIC) || bytes.starts_with(V3_MAGIC) {
+            InterfaceState {
+                spectrum: reader.boolean()?,
+                equalizer_visible: reader.boolean()?,
+                library_visible: reader.boolean()?,
+                ..InterfaceState::default()
+            }
+        } else {
+            InterfaceState::default()
+        };
+    let mix_enabled = if bytes.starts_with(MAGIC) || bytes.starts_with(V4_MAGIC) {
         reader.boolean()?
     } else {
         false
     };
+    if bytes.starts_with(MAGIC) {
+        interface.close_to_tray = reader.boolean()?;
+        interface.share_media = reader.boolean()?;
+    }
     if !reader.remaining.is_empty() {
         return Err(INVALID);
     }

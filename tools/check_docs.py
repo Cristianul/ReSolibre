@@ -35,6 +35,9 @@ VERIFICATION = (TARGET + "security-and-privacy.md", TEST_PLAN)
 # These are complete task-specific contexts, not arbitrary chunks sized to pass.
 # Add required feature leaves/guidance here whenever routing or behavior changes.
 READING_FLOWS = {
+    "system-media": CORE_CONTEXT + DESKTOP_CONTEXT + VERIFICATION + (
+        ARCH + "features/system-media.md",
+    ),
     "desktop-control-validation": CORE_CONTEXT + DESKTOP_CONTEXT + VERIFICATION + (
         ARCH + "features/keyboard-shortcuts.md",
         "docs/testing/desktop-controls-validation.md",

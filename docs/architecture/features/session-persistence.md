@@ -15,7 +15,7 @@ Named playlists/catalog, M3U, credentials, playback position/history or
 
 Desktop automatically preserves volume, ordered local queue (including duplicate
 occurrences), selection, Shuffle/Repeat and active EQ: all ten gains,
-manual preamp/bypass, TRIM/FADE/MIX, theme and EQ/Library visibility. Restart never opens media or plays. Explicit Play starts the retained track from zero.
+manual preamp/bypass, TRIM/FADE/MIX, theme, EQ/Library visibility and [media settings](system-media.md). Restart never opens media or plays. Explicit Play starts the retained track from zero.
 Missing references remain; playback revalidates them read-only. Empty queues/mute
 are saved. [Metadata](track-metadata.md) restores separately in a background batch.
 [Processing bounds](playback-edges.md) are recomputed, never persisted.
@@ -25,7 +25,7 @@ initial-only; windows wait hidden for restore, then show the saved theme/panels.
 Profile errors remain visible; failed access keeps controls blocked.
 Restart creates fresh occurrence IDs and shuffle history around the retained selection.
 
-One off-thread storage job keeps one latest pending snapshot. Autosave coalesces changes for 500 ms, excluding playback timing. Close
+One off-thread storage job keeps one latest pending snapshot. Autosave coalesces changes for 500 ms, excluding playback timing. Exit
 waits for accepted commands, requests audio cleanup and flushes final intent before
 exit. A killed process may lose changes since its latest completed transaction;
 filesystem/native stalls have no hard cancellation bound.
@@ -54,9 +54,9 @@ Storage: `$XDG_CONFIG_HOME/resolibre` for absolute XDG roots, otherwise
 `$HOME/.config/resolibre`. Windows uses `%LOCALAPPDATA%\ReSolibre`, inherited user
 ACLs, a distinct session header and UTF-16 paths; Unix sessions are not imported.
 Windows wire bounds allow twice the native encoded path bytes.
-`session-v1.bin` holds v4 (v1–v3: MIX off; v1/v2: Green, panels visible; v1: processing off) and
+`session-v1.bin` holds v5 (v1–v4: tray and sharing on; v1–v3: MIX off; v1/v2: Green, panels visible; v1: processing off) and
 length-prefixed raw paths, separately from portable named EQ presets.
-Bounds: 1024 occurrences, 4096 bytes/path, 1 MiB total paths, 1,052,805-byte file.
+Bounds: 1024 occurrences, 4096 bytes/path, 1 MiB total paths, 1,052,807-byte file.
 Decode rejects paths with NULs/relative roots, invalid selections/modes, nonfinite/out-of-range
 gains, unknown fields/versions and trailing bytes before accepting any state.
 

@@ -15,6 +15,7 @@ flows in `tools/check_docs.py` (32 KiB including guidance).
 
 [Session persistence](session-persistence.md): saved intent.
 [Profile reset](profile-reset.md): menu/reset.
+[Media and tray](system-media.md).
 [Keyboard shortcuts](keyboard-shortcuts.md): focused application actions.
 
 [Detachable Library](detachable-playlist.md): queue/snapping.

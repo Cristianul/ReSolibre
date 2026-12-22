@@ -83,6 +83,8 @@ fn controls_and_close_restore_the_latest_session() {
     window.invoke_cycle_fade();
     window.invoke_glide_volume(37.0);
     let themes = crate::themes::connect(&window, Default::default());
+    window.set_close_to_tray(false);
+    window.set_share_media(false);
     window.invoke_select_theme(true);
     window.invoke_toggle_equalizer();
     let library = crate::playlist_window::connect(&window, Default::default(), Default::default());
@@ -107,6 +109,8 @@ fn controls_and_close_restore_the_latest_session() {
         &[paths[0].clone(), paths[2].clone(), paths[1].clone()]
     );
     assert_eq!(window.get_volume(), 37.0);
+    assert!(!window.get_close_to_tray());
+    assert!(!window.get_share_media());
     assert!(window.get_spectrum());
     assert!(!window.get_eq_expanded());
     assert_eq!(window.get_eq_reveal(), 0.0);

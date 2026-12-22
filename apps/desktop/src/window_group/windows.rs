@@ -105,7 +105,7 @@ impl WindowGroup {
 }
 
 /// Borrows the HWND from the current component without extending its native lifetime.
-fn handle(window: &winit::window::Window) -> Option<isize> {
+pub(crate) fn handle(window: &winit::window::Window) -> Option<isize> {
     match window.window_handle().ok()?.as_raw() {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
         _ => None,

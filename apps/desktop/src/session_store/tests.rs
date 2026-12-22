@@ -8,7 +8,7 @@ use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 
-const HEADER_BYTES: usize = b"ReSolibre-Session-4\n".len();
+const HEADER_BYTES: usize = b"ReSolibre-Session-5\n".len();
 
 /// Creates unique private test storage without depending on wall-clock timing.
 fn directory() -> PathBuf {
@@ -64,7 +64,7 @@ fn flushed(store: &mut SessionStore) {
     }
 }
 
-/// V1/V2/V3 migrate without enabling MIX; V4 validates every persisted processing/interface flag.
+/// V1/V2/V3 migrate without enabling MIX; V5 validates every persisted processing/interface flag.
 #[test]
 fn processing_intent_migrates_and_rejects_unknown_modes() {
     use resolibre_core::playback_edges::{FadeMode, PlaybackEdges};
@@ -73,25 +73,28 @@ fn processing_intent_migrates_and_rejects_unknown_modes() {
         saved.audio.edges = PlaybackEdges { trim: true, fade };
         let bytes = format::encode(&saved).unwrap();
         assert_eq!(format::decode(&bytes).unwrap(), saved);
-        let mut v3 = bytes[..bytes.len() - 1].to_vec();
+        let mut v4 = bytes[..bytes.len() - 2].to_vec();
+        v4[HEADER_BYTES - 2] = b'4';
+        assert_eq!(format::decode(&v4).unwrap(), saved);
+        let mut v3 = bytes[..bytes.len() - 3].to_vec();
         v3[HEADER_BYTES - 2] = b'3';
         assert_eq!(format::decode(&v3).unwrap(), saved);
-        let mut v2 = bytes[..bytes.len() - 4].to_vec();
+        let mut v2 = bytes[..bytes.len() - 6].to_vec();
         v2[HEADER_BYTES - 2] = b'2';
         assert_eq!(format::decode(&v2).unwrap(), saved);
-        for offset in 1..=4 {
+        for offset in 1..=6 {
             let mut invalid = bytes.clone();
             let length = invalid.len();
             invalid[length - offset] = 2;
             assert!(format::decode(&invalid).is_err());
         }
-        for (offset, value) in [(5, 4), (6, 2)] {
+        for (offset, value) in [(7, 4), (8, 2)] {
             let mut invalid = bytes.clone();
             let length = invalid.len();
             invalid[length - offset] = value;
             assert!(format::decode(&invalid).is_err());
         }
-        let mut legacy = bytes[..bytes.len() - 6].to_vec();
+        let mut legacy = bytes[..bytes.len() - 8].to_vec();
         legacy[HEADER_BYTES - 2] = b'1';
         let restored = format::decode(&legacy).unwrap();
         let mut expected = saved.clone();
@@ -107,7 +110,7 @@ fn mix_intent_roundtrips_and_old_profiles_stay_disabled() {
     saved.audio.mix_enabled = true;
     let bytes = format::encode(&saved).unwrap();
     assert_eq!(format::decode(&bytes).unwrap(), saved);
-    let mut old = bytes[..bytes.len() - 1].to_vec();
+    let mut old = bytes[..bytes.len() - 3].to_vec();
     old[HEADER_BYTES - 2] = b'3';
     saved.audio.mix_enabled = false;
     assert_eq!(format::decode(&old).unwrap(), saved);
@@ -120,7 +123,7 @@ fn format_roundtrip_and_rejection() {
     let bytes = format::encode(&saved).unwrap();
     assert_eq!(format::decode(&bytes).unwrap(), saved);
     for (legacy, expected) in [(-24.0_f64, -2.0), (12.0, 2.0)] {
-        let mut legacy_bytes = bytes[..bytes.len() - 6].to_vec();
+        let mut legacy_bytes = bytes[..bytes.len() - 8].to_vec();
         legacy_bytes[HEADER_BYTES - 2] = b'1';
         legacy_bytes[HEADER_BYTES + 9..HEADER_BYTES + 17].copy_from_slice(&legacy.to_le_bytes());
         let mut expected_session = saved.clone();
@@ -237,6 +240,8 @@ fn restart_latest_settings_and_profile_isolation() {
             spectrum: true,
             equalizer_visible: false,
             library_visible: false,
+            close_to_tray: false,
+            share_media: false,
         },
     };
     store.observe(latest.clone());

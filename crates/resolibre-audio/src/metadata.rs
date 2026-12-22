@@ -23,7 +23,16 @@ pub struct Cover {
     pub rgba: Arc<[u8]>,
 }
 
+/// Sanitized display fields from the same probe as the current or incoming cover.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MediaTags {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+}
+
 pub(crate) struct Details {
+    pub tags: MediaTags,
     pub title: Option<String>,
     pub search_text: String,
     pub duration_seconds: Option<u32>,
@@ -100,6 +109,7 @@ fn inspect_cached(
                     return Err(());
                 }
                 return Ok(Details {
+                    tags: MediaTags::default(),
                     title: record.title,
                     search_text: record.search_text,
                     duration_seconds: record.duration_seconds,
@@ -147,6 +157,7 @@ fn inspect_cached(
         }
     }
     Ok(Details {
+        tags: media_tags(&json),
         title,
         search_text,
         duration_seconds: track_duration(&json),
@@ -175,19 +186,37 @@ fn duration_seconds(value: &Value) -> Option<u32> {
     Some(seconds.floor() as u32)
 }
 
-/// Uses container tags, falling back to the first audio stream; title-less artist tags use filename.
+/// Prefers container tags and never infers artist or album from paths or display separators.
+fn media_tags(json: &Value) -> MediaTags {
+    let Some(audio) = json["streams"].as_array().and_then(|streams| {
+        streams
+            .iter()
+            .find(|stream| stream["codec_type"] == "audio")
+    }) else {
+        return MediaTags::default();
+    };
+    let field = |key| {
+        tag(&json["format"]["tags"], key)
+            .or_else(|| tag(&audio["tags"], key))
+            .unwrap_or_default()
+    };
+    MediaTags {
+        title: field("title"),
+        artist: field("artist"),
+        album: field("album"),
+    }
+}
+
+/// Keeps the existing combined label and filename fallback for the queue.
 fn track_title(json: &Value) -> Option<String> {
-    let format = &json["format"]["tags"];
-    let audio = json["streams"]
-        .as_array()?
-        .iter()
-        .find(|stream| stream["codec_type"] == "audio")?;
-    let title = tag(format, "title").or_else(|| tag(&audio["tags"], "title"))?;
-    let artist = tag(format, "artist").or_else(|| tag(&audio["tags"], "artist"));
-    Some(match artist {
-        Some(artist) => format!("{artist} – {title}"),
-        None => title,
-    })
+    let tags = media_tags(json);
+    if tags.title.is_empty() {
+        return None;
+    }
+    if tags.artist.is_empty() {
+        return Some(tags.title);
+    }
+    Some(format!("{} – {}", tags.artist, tags.title))
 }
 
 /// Collects only searchable music tags, with container precedence and the existing per-field bounds.
@@ -300,6 +329,7 @@ impl Job<WarmMetadata> {
                             records.push((
                                 id,
                                 Details {
+                                    tags: MediaTags::default(),
                                     title: record.title,
                                     search_text: record.search_text,
                                     duration_seconds: record.duration_seconds,

@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+png = "=0.18.1"
+async-channel = "=2.5.0"
 resolibre-core = { path = "../../crates/resolibre-core" }
 resolibre-audio = { path = "../../crates/resolibre-audio" }
 slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-winit", "unstable-winit-030", "renderer-femtovg", "accessibility", "compat-1-18"] }
@@ -25,3 +27,15 @@ image = { version = "=0.25.10", default-features = false, features = ["png"] }
 
 [lints]
 workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "=5.19.0"
+url = "=2.5.9"
+ksni = { version = "=0.3.9", default-features = false, features = ["async-io"] }
+async-io = "=2.6.0"
+futures-lite = "=2.6.1"
+tempfile = "=3.27.0"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "=0.62.2"
+features = ["Media", "Storage_Streams", "Foundation", "Win32_System_WinRT", "Win32_System_WinRT_Media", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"]

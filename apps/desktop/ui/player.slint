@@ -142,6 +142,12 @@ export component PlayerWindow inherits Window {
     in-out property <bool> reset-confirm;
     in property <string> reset-failure;
     callback reset-application();
+    callback exit-player();
+    callback set-hidden(bool);
+    in-out property <bool> in-tray;
+    in-out property <bool> close-to-tray: true;
+    in-out property <bool> share-media: true;
+    in property <bool> tray-ready;
     callback select-theme(bool);
     callback toggle-playlist();
     callback begin-group-move() -> bool;
@@ -472,6 +478,10 @@ export component PlayerWindow inherits Window {
         AppMenu {
             visible: root.app-menu-open && !root.closing;
             spectrum: root.spectrum;
+            close-to-tray <=> root.close-to-tray;
+            share-media <=> root.share-media;
+            tray-ready: root.tray-ready;
+            exit-player => { root.app-menu-open = false; root.exit-player(); }
             dismiss => { root.app-menu-open = false; themes-menu.focus(); }
             choose-theme(spectrum) => { root.select-theme(spectrum); root.app-menu-open = false; themes-menu.focus(); }
             reset => { root.app-menu-open = false; root.reset-confirm = true; }
@@ -481,7 +491,7 @@ export component PlayerWindow inherits Window {
             failure: root.reset-failure;
             cancel => { root.reset-confirm = false; themes-menu.focus(); }
             confirm => { root.reset-application(); }
-            close-app => { root.close(); }
+            close-app => { root.exit-player(); }
         }
 
     }

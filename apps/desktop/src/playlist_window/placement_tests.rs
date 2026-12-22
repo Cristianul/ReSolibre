@@ -99,6 +99,7 @@ fn native_prepared_startup() {
         spectrum: true,
         equalizer_visible: false,
         library_visible: true,
+        ..Default::default()
     }
     .apply(&main);
     main.set_tracks(ModelRc::new(VecModel::from(vec![crate::TrackRow {

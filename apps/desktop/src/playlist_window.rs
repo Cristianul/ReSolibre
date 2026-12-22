@@ -216,6 +216,14 @@ impl PlaylistHost {
         Ok(())
     }
 
+    /// Hides the library temporarily without changing the saved visibility preference.
+    pub fn suspend(&mut self, main: &PlayerWindow) -> Result<(), &'static str> {
+        let requested = main.get_playlist_requested();
+        self.hide(main)?;
+        main.set_playlist_requested(requested);
+        Ok(())
+    }
+
     /// Hides without destroying the window, preserving scroll, geometry and the shared queue.
     fn hide(&mut self, main: &PlayerWindow) -> Result<(), &'static str> {
         if !self.visible {

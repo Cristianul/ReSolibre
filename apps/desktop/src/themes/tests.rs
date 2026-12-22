@@ -121,11 +121,12 @@ fn native_app_menu_preview() {
             let main = weak.upgrade().unwrap();
             match step {
                 0 => crate::ui_tests::click(&main, "Application menu"),
-                1 => crate::ui_tests::click(&main, "Theme submenu"),
-                2 | 6 => {
+                1 | 2 | 6 => {
                     let pixels = main.window().take_snapshot().unwrap();
                     image::save_buffer(
-                        directory.join(if step == 2 {
+                        directory.join(if step == 1 {
+                            "system-menu.png"
+                        } else if step == 2 {
                             "app-menu.png"
                         } else {
                             "reset-dialog.png"
@@ -136,6 +137,9 @@ fn native_app_menu_preview() {
                         image::ColorType::Rgba8,
                     )
                     .unwrap();
+                    if step == 1 {
+                        crate::ui_tests::click(&main, "Theme submenu");
+                    }
                 }
                 3 => crate::ui_tests::click(&main, "Spectrum palette"),
                 4 => crate::ui_tests::click(&main, "Application menu"),

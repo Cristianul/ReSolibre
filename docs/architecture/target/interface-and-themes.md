@@ -7,8 +7,8 @@ theme, EQ and Library ready at first appearance (2026-10-23).
 ## Initial local milestone
 
 Build [local controls and a temporary queue](../../plans/local-desktop-player-plan.md)
-first, then local layouts and catalog before Jellyfin/SMB. Closing stops playback;
-tray is later. [Approved design](../../design/compact-player.md): sculpted hardware, Green/Spectrum,
+first, then local layouts and catalog before Jellyfin/SMB. [System media](../features/system-media.md): X hides to tray if available;
+Exit stops. Tray and tag/art sharing default on. [Approved design](../../design/compact-player.md): sculpted hardware, Green/Spectrum,
 a sliding EQ drawer, separate Library, square cover art, 6 px corners and
 controls, native drag/resize; Library has only Close. English UI; localization open.
 

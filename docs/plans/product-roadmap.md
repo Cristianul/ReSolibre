@@ -47,7 +47,7 @@ not a promise of first-release delivery or a new platform support claim.
 
 Metadata persistence and cached batch analysis now exist. User feedback on
 2026-11-06 accepts long-session playback and MIX listening quality; one isolated
-stutter/crackle remains unassigned without reproduction. Current work investigates
+stutter/crackle remains unassigned without reproduction. [System media and tray](../architecture/features/system-media.md) are implemented with native acceptance pending. Current work investigates
 [resource use](../testing/desktop-resource-validation.md), fixes grouped window
 minimize/focus and adds [focused shortcuts](../architecture/features/keyboard-shortcuts.md).
 Keep device/resource acceptance separate from this listening feedback.

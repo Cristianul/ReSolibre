@@ -26,7 +26,6 @@ Do not reopen accepted direction merely because an implementation is hard.
 | Distribution matrix | Fedora/Debian/Ubuntu, then Windows | Minimum versions, architectures, audio/keyring/desktop integration |
 | Linux packaging | Flatpak candidate | Startup, runtime size, source/device/secret-store access |
 | Initial UI languages | English documentation selected; UI undecided | Product decision before copy/localization freeze |
-| Desktop OS integration | Native controls are anticipated | Tray/media keys/background/close behavior decision |
 | Theme package details | Declarative ReSolibre + classic Winamp `.wsz` | Versioned format and representative compatibility corpus |
 | Future tag writes/deletion | Explicit confirmed writes only | Atomicity, backups/conflicts and source permissions before implementation |
 | Future mobile/web UI and bindings | Portable core reuse required | Platform lifecycle/storage, framework and binding feasibility |

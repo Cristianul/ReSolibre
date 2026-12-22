@@ -33,7 +33,7 @@ initial full-volume audio. Unknown duration stays unknown; the UI disables seek
 without duration/capability. Typed seeks never clamp to a growing duration estimate.
 
 No catalog, persistent playlists, M3U import, tag/art decoding or editing, SMB,
-normalization, gapless, crossfade, tray or media keys in this slice.
+normalization, gapless or crossfade in this original slice. [System media and tray](../architecture/features/system-media.md) followed separately.
 These remain local-first phases in the [roadmap](product-roadmap.md).
 
 ## Validation contract

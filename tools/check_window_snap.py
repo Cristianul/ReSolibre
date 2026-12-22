@@ -31,6 +31,8 @@ def run_child():
     cases = [
         ("playlist_window::placement_tests::native_prepared_startup", "1", "startup-1x.log", False),
         ("playlist_window::placement_tests::native_prepared_startup", "2", "startup-2x.log", False),
+        ("media::tests::bus::native_media_journey", "1", "media.log", False),
+        ("media::tests::bus::native_media_journey", "1", "media-wayland.log", True),
         ("themes::tests::native_app_menu_preview", "1", "app-menu-1x.log", False),
         ("themes::tests::native_app_menu_preview", "2", "app-menu-2x.log", False),
         ("analysis_window::tests::native_analysis_journey", "1", "analysis-journey-1x.log", False),

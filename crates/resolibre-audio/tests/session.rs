@@ -2974,9 +2974,25 @@ fn relative_seek_respects_generation_pause_and_start_boundary() {
             seconds: 5,
         })
         .unwrap();
+    // Native time-pos can report a provisional value while the seek rebuilds the graph.
+    // Establish a stable paused baseline across multiple worker ticks before testing stale input.
+    let baseline = std::cell::Cell::new(None::<(f64, Instant)>);
     let forward = wait(&session, revision, |s| {
-        s.position
-            .is_some_and(|position| (position - target).abs() < 0.3)
+        let Some(position) = s.position else {
+            baseline.set(None);
+            return false;
+        };
+        if s.state != SessionState::Paused || (position - target).abs() >= 0.3 {
+            baseline.set(None);
+            return false;
+        }
+        if let Some((previous, since)) = baseline.get()
+            && previous == position
+        {
+            return since.elapsed() >= Duration::from_millis(60);
+        }
+        baseline.set(Some((position, Instant::now())));
+        false
     });
     let revision = session
         .submit(Command::SeekRelative {
@@ -2994,6 +3010,87 @@ fn relative_seek_respects_generation_pause_and_start_boundary() {
         .unwrap();
     let start = wait(&session, revision, |s| s.position.is_some_and(|p| p < 0.1));
     assert_eq!(start.state, SessionState::Paused);
+    close(session);
+    assert_eq!(fs::read(&fixture.path).unwrap(), fixture.bytes);
+}
+
+/// Native absolute intents remain idempotent and only seek the displayed occurrence.
+#[test]
+fn media_session_replay_seek_and_queue_boundaries() {
+    let fixture = Fixture::new(60);
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    let revision = session.submit(Command::SetPlaying(false)).unwrap();
+    wait(&session, revision, |s| s.state == SessionState::Idle);
+    let revision = session
+        .submit(Command::Open(vec![
+            fixture.path.clone(),
+            fixture.path.clone(),
+        ]))
+        .unwrap();
+    let playing = wait(&session, revision, |s| {
+        s.seekable && s.state == SessionState::Playing
+    });
+    for value in [true, false, true, false] {
+        session.submit(Command::SetPlaying(value)).unwrap();
+        let revision = session.submit(Command::SetPlaying(value)).unwrap();
+        let expected = if value {
+            SessionState::Playing
+        } else {
+            SessionState::Paused
+        };
+        wait(&session, revision, |s| s.state == expected);
+    }
+    let id = playing.tracks[0].id;
+    let generation = playing.generation;
+    let revision = session
+        .submit(Command::MediaSeek {
+            generation,
+            id,
+            seconds: 12.0,
+            relative: false,
+        })
+        .unwrap();
+    wait(&session, revision, |s| {
+        s.position.is_some_and(|p| (p - 12.0).abs() < 0.2)
+    });
+    for (generation, id, seconds) in [
+        (generation, playing.tracks[1].id, 25.0),
+        (generation + 1, id, 26.0),
+        (generation, id, f64::NAN),
+        (generation, id, -1.0),
+        (generation, id, 99.0),
+    ] {
+        let revision = session
+            .submit(Command::MediaSeek {
+                generation,
+                id,
+                seconds,
+                relative: false,
+            })
+            .unwrap();
+        let state = wait(&session, revision, |_| true);
+        assert_eq!(state.current, Some(0));
+        assert_eq!(state.state, SessionState::Paused);
+        assert!((state.position.unwrap() - 12.0).abs() < 0.2);
+    }
+    let revision = session
+        .submit(Command::MediaSeek {
+            generation,
+            id,
+            seconds: -50.0,
+            relative: true,
+        })
+        .unwrap();
+    wait(&session, revision, |s| s.position.is_some_and(|p| p < 0.2));
+    let revision = session
+        .submit(Command::MediaSeek {
+            generation,
+            id,
+            seconds: 120.0,
+            relative: true,
+        })
+        .unwrap();
+    wait(&session, revision, |s| s.current == Some(1));
     close(session);
     assert_eq!(fs::read(&fixture.path).unwrap(), fixture.bytes);
 }

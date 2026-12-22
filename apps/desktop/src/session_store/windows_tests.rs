@@ -16,13 +16,15 @@ fn windows_session_round_trip_and_version_isolation() {
     ]
     .into();
     stored.audio.current = Some(1);
+    stored.interface.share_media = false;
+    stored.interface.close_to_tray = false;
     let encoded = format::encode(&stored).unwrap();
     assert_eq!(format::decode(&encoded).unwrap(), stored);
     for length in 0..encoded.len() {
         assert!(format::decode(&encoded[..length]).is_err());
     }
-    let mut foreign = b"ReSolibre-Session-4\n".to_vec();
-    foreign.extend_from_slice(&encoded[b"ReSolibre-Windows-Session-4\n".len()..]);
+    let mut foreign = b"ReSolibre-Session-5\n".to_vec();
+    foreign.extend_from_slice(&encoded[b"ReSolibre-Windows-Session-5\n".len()..]);
     assert!(format::decode(&foreign).is_err());
     assert!(crate::path_encoding::decode(&[1]).is_none());
     assert!(crate::path_encoding::decode(&[0, 0]).is_none());

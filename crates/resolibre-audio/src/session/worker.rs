@@ -198,8 +198,70 @@ impl Worker {
         }
     }
 
+    /// Rechecks the displayed timeline before seeking. MPRIS relative overshoot advances once.
+    fn media_seek(
+        &mut self,
+        generation: u64,
+        id: u64,
+        seconds: f64,
+        relative: bool,
+    ) -> Result<(), String> {
+        let view = &self.snapshot;
+        if generation != view.generation || !seconds.is_finite() {
+            return Ok(());
+        }
+        let (index, position, duration, seekable) =
+            if let Some(next) = view.audible_next.filter(|_| view.display_next) {
+                (
+                    Some(next.index),
+                    Some(next.position),
+                    Some(next.duration),
+                    next.seekable,
+                )
+            } else {
+                (view.current, view.position, view.duration, view.seekable)
+            };
+        if !seekable || index.and_then(|i| view.tracks.get(i)).map(|track| track.id) != Some(id) {
+            return Ok(());
+        }
+        let target = if relative {
+            let Some(position) = position else {
+                return Ok(());
+            };
+            (position + seconds).max(0.0)
+        } else {
+            seconds
+        };
+        if duration.is_some_and(|end| target > end) && relative {
+            return self.apply(Command::Next);
+        }
+        if target < 0.0 || duration.is_none_or(|end| target > end) {
+            return Ok(());
+        }
+        self.apply(Command::Seek {
+            generation,
+            seconds: target,
+        })
+    }
+
     /// Routes typed operations; rejected queue additions preserve current playback.
     fn apply(&mut self, command: Command) -> Result<(), String> {
+        // Resolve absolute intents here so two queued Play or Pause requests are idempotent.
+        if let Command::SetPlaying(playing) = command {
+            if playing != (self.player.is_some() && !self.paused) {
+                return self.apply(Command::TogglePause);
+            }
+            return Ok(());
+        }
+        if let Command::MediaSeek {
+            generation,
+            id,
+            seconds,
+            relative,
+        } = command
+        {
+            return self.media_seek(generation, id, seconds, relative);
+        }
         // Resolve relative input against worker-owned state, never a delayed UI snapshot.
         if let Command::SeekRelative {
             generation,
@@ -396,7 +458,9 @@ impl Worker {
                 }
             }
             // Relative requests resolve above; retain an error if future dispatch changes miss that step.
-            Command::SeekRelative { .. } => return Err("Relative seek was not resolved".into()),
+            Command::SeekRelative { .. } | Command::SetPlaying(_) | Command::MediaSeek { .. } => {
+                return Err("Media command was not resolved".into());
+            }
             Command::AdjustVolume(delta) => {
                 let percent = (self.snapshot.volume.percent() + f64::from(delta)).clamp(0.0, 100.0);
                 let volume = Volume::from_percent(percent).ok_or("Invalid volume adjustment")?;

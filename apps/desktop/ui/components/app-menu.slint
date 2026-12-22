@@ -8,11 +8,15 @@ export component AppMenu inherits Rectangle {
     callback dismiss();
     callback choose-theme(bool);
     callback reset();
+    callback exit-player();
+    in-out property <bool> close-to-tray;
+    in-out property <bool> share-media;
+    in property <bool> tray-ready;
     changed visible => { if root.visible { root.themes = false; first.focus(); } }
     TouchArea { clicked => { root.dismiss(); } }
     FocusScope {
         x: parent.width - self.width - 100px; y: 42px;
-        width: 224px; height: root.themes ? 132px : 96px;
+        width: 252px; height: root.themes ? 132px : 204px;
         key-pressed(event) => {
             if event.text == Key.Escape {
                 if root.themes { root.themes = false; first.focus(); } else { root.dismiss(); }
@@ -42,8 +46,27 @@ export component AppMenu inherits Rectangle {
                 }
                 if !root.themes: ActionButton {
                     compact: true; quiet: true; show-icon: false; align-left: true;
+                    active: root.close-to-tray && root.tray-ready;
+                    label: @tr("Close to tray when available");
+                    caption: !root.tray-ready ? @tr("Tray unavailable") : root.close-to-tray ? @tr("Close to tray · On") : @tr("Close to tray · Off");
+                    enabled: root.tray-ready;
+                    clicked => { root.close-to-tray = !root.close-to-tray; }
+                }
+                if !root.themes: ActionButton {
+                    compact: true; quiet: true; show-icon: false; align-left: true;
+                    active: root.share-media; label: @tr("Share track details and cover with the system");
+                    caption: root.share-media ? @tr("Share media details · On") : @tr("Share media details · Off");
+                    clicked => { root.share-media = !root.share-media; }
+                }
+                if !root.themes: ActionButton {
+                    compact: true; quiet: true; show-icon: false; align-left: true;
                     label: @tr("Reset application data"); caption: @tr("Reset application data…");
                     clicked => { root.reset(); }
+                }
+                if !root.themes: ActionButton {
+                    compact: true; quiet: true; show-icon: false; align-left: true;
+                    label: @tr("Exit ReSolibre"); caption: @tr("Exit");
+                    clicked => { root.exit-player(); }
                 }
             }
         }

@@ -8,6 +8,7 @@ mod interface_state;
 mod library_duration;
 mod library_search;
 mod live_spectrum;
+mod media;
 mod path_encoding;
 mod picker;
 mod playback_edges;
@@ -117,7 +118,8 @@ fn run(use_x11: bool) -> Result<(), &'static str> {
     let weak = window.as_weak();
     let close_controller = Rc::clone(&controller);
     let close_playlist = Rc::clone(&playlist);
-    window.window().on_close_requested(move || {
+    media::connect_visibility(&window, playlist.clone(), themes.clone(), analysis.clone());
+    window.on_exit_player(move || {
         let mut controller = close_controller.borrow_mut();
         controller.close();
         close_playlist.borrow_mut().close();
@@ -127,7 +129,6 @@ fn run(use_x11: bool) -> Result<(), &'static str> {
             window.set_closing(true);
             window.set_error_message("Stopping playback…".into());
         }
-        slint::CloseRequestResponse::KeepWindowShown
     });
     let reset_controller = controller.clone();
     let reset_playlist = playlist.clone();
@@ -141,6 +142,7 @@ fn run(use_x11: bool) -> Result<(), &'static str> {
             reset_analysis.borrow_mut().close();
         }
     });
+    let mut media = None;
     let mut startup_complete = false;
     let startup_failure = Rc::new(Cell::new(None));
     let failure = startup_failure.clone();
@@ -182,6 +184,14 @@ fn run(use_x11: bool) -> Result<(), &'static str> {
                     }
                     window.set_initializing(false);
                     startup_complete = true;
+                    media = Some(media::Bridge::start(&window));
+                }
+                if let Some(bridge) = &mut media {
+                    if window.get_closing() {
+                        bridge.shutdown();
+                    } else {
+                        bridge.refresh(&window, &controller);
+                    }
                 }
                 playlist.borrow().refresh(&window);
             }

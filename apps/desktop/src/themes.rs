@@ -52,6 +52,11 @@ impl ThemeChooser {
         Ok(())
     }
 
+    /// Reuse the same grouped surface across tray cycles, preserving its current content.
+    pub(crate) fn surface(&self) -> Option<&slint::Window> {
+        self.window.as_ref().map(|view| view.window())
+    }
+
     /// Releases the optional chooser during main-window shutdown.
     pub fn close(&mut self) {
         if let Some(window) = self.window.take()

@@ -305,6 +305,11 @@ impl AnalysisHost {
         }
     }
 
+    /// Reuse the same grouped surface across tray cycles, preserving its current content.
+    pub(crate) fn surface(&self) -> Option<&slint::Window> {
+        self.window.as_ref().map(|view| view.window())
+    }
+
     /// Releases the window and image during main-window shutdown; the session cancels/reaps its decoder.
     pub(crate) fn close(&mut self) {
         self.rendered = None;

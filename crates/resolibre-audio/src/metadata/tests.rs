@@ -246,6 +246,9 @@ fn session_metadata_follows_occurrence_identity() {
                 .iter()
                 .all(|track| track.duration_seconds == Some(3))
         {
+            assert_eq!(snapshot.tags.title, "Night Drive");
+            assert_eq!(snapshot.tags.artist, "Artist 音楽");
+            assert_eq!(snapshot.tags.album, "Late Hours");
             for expected in ["tagged.flac", "late hours", "2024", "2/3"] {
                 assert!(snapshot.tracks[0].search_text.contains(expected));
             }
@@ -260,6 +263,7 @@ fn session_metadata_follows_occurrence_identity() {
         let snapshot = session.snapshot();
         if snapshot.revision >= revision && snapshot.current == Some(1) {
             assert!(snapshot.cover.is_none());
+            assert_eq!(*snapshot.tags, MediaTags::default());
             assert_eq!(snapshot.tracks[1].title, "plain.flac");
             break;
         }
