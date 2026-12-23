@@ -59,6 +59,7 @@ struct Active {
 
 #[derive(Default)]
 pub(super) struct AnalysisRuntime {
+    pub(super) network_edges: Option<Option<crate::track_analysis::NetworkEdges>>,
     persistent: Option<Arc<crate::analysis_cache::CacheConfig>>,
     active: Option<Active>,
     pending: VecDeque<Request>,
@@ -217,6 +218,7 @@ impl AnalysisRuntime {
 
     /// Navigation releases the decoder for rhythm preparation, then resumes library work.
     pub(super) fn reset(&mut self, snapshot: &mut Snapshot) {
+        self.network_edges = None;
         let inspected = snapshot.inspection.as_ref().map(|view| view.id);
         if let Some(active) = &mut self.active
             && !active.cancelled
@@ -593,6 +595,12 @@ impl AnalysisRuntime {
         };
         let current = active.generation == Some(snapshot.generation);
         let result = active.job.poll();
+        if current
+            && !active.cancelled
+            && let Ok(bounds) = active.job.bounds.try_recv()
+        {
+            self.network_edges = Some(bounds);
+        }
         if !active.cancelled
             && let Some(details) = active.job.take_metadata()
         {

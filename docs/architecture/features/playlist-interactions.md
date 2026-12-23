@@ -15,7 +15,9 @@ Importing files: [file drops](local-file-import.md). Traversal: [order](queue-pl
 Click selects one row. Ctrl-click toggles individual IDs. Shift-click or Shift+Arrow
 extends from the anchor in filtered order. Ctrl+Shift adds the range.
 Search removes hidden IDs from selection. Double click or Enter plays the
-selected occurrence through the existing session action. Selection belongs to the
+selected occurrence through the existing session action. Metadata updates
+preserve a double click only while both presses target the same occurrence
+under the pointer. Removal or a different device catalog invalidates it. Selection belongs to the
 view and uses string occurrence IDs; current audio identity remains worker-owned.
 Automatic track changes do not move the user's browsing selection or scroll.
 

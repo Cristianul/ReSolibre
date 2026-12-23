@@ -28,8 +28,8 @@ Do not reopen accepted direction merely because an implementation is hard.
 | Initial UI languages | English documentation selected; UI undecided | Product decision before copy/localization freeze |
 | Theme package details | Declarative ReSolibre + classic Winamp `.wsz` | Versioned format and representative compatibility corpus |
 | Future tag writes/deletion | Explicit confirmed writes only | Atomicity, backups/conflicts and source permissions before implementation |
-| Future mobile/web UI and bindings | Portable core reuse required | Platform lifecycle/storage, framework and binding feasibility |
-| Future LAN pairing transport | Account-free, explicit device pairing | Threat model, native/browser secure transport and revocation tests |
+| iOS/web integration | React Native Android and Rust JNI exist | Platform lifecycle/storage, framework and binding feasibility |
+| Browser pairing | Native LAN peers remember verified keys | Browser storage and revocation |
 | Future internet connectivity | Deferred | Reachability, privacy, operating model; no mandatory account assumed |
 | Companion/web/handoff/transfers | Optional later scopes accepted | State authority, browser access, destination availability and transfer safety |
 | Mobile release channels | Deferred | License/distribution compatibility before committing to store delivery |
@@ -43,7 +43,7 @@ Rust modular local monolith; reusable core with platform adapters; local
 first, then SMB/FTP, Jellyfin and Navidrome; adaptive audio instead of purity-based refusal;
 EQ in each client's first release; compact and modern library layouts; themes
 and classic skins; large-library performance; originals never changed by normal
-use; GPLv3 (`GPL-3.0-only`); Lucide for ReSolibre controls; LAN remote control later,
+use; GPLv3 (`GPL-3.0-only`); Lucide for ReSolibre controls; LAN pairing,
 internet after LAN. English Markdown/Mermaid documentation is selected.
 
 Reuse common implementations before introducing platform variants. App volume

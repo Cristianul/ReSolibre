@@ -3,7 +3,7 @@
 A personal music player for people who want their own music, a responsive
 interface and control over how it sounds.
 
-**Status: Linux and Windows local desktop prototype with transport, seek, app volume, separate queue, Shuffle/Repeat and ten-band EQ with presets and session restoration.**
+Linux and Windows desktop player with an [Android prototype and two-way LAN controls](docs/architecture/features/mobile.md).
 
 ## Product direction
 
@@ -16,8 +16,7 @@ interface and control over how it sounds.
   and web. Device-compatible audio with the best practical fidelity.
 - Hundreds of thousands of tracks, with one million catalog entries as a
   stress scenario. Fast controls and bounded resource use are design inputs.
-- Later: account-free LAN pairing to control a PC from mobile/web; internet
-  connectivity is a separate subsequent phase.
+- Pair Android and desktop without an account. Internet routing is deferred.
 
 Offline-first, usable without a ReSolibre account or companion server. Commercial
 success is not a requirement. Reuse shared behavior across clients and isolate

@@ -8,7 +8,12 @@ fn run(action: &str, key: &str, password: Option<&str>) -> Result<Vec<u8>, &'sta
     let mut command = Command::new("/usr/bin/timeout");
     command.args(["-k", "1", "8", "/usr/bin/secret-tool", action]);
     if password.is_some() {
-        command.arg("--label=ReSolibre network login");
+        let label = if key.starts_with("ReSolibre-devices-") {
+            "--label=ReSolibre trusted devices"
+        } else {
+            "--label=ReSolibre network login"
+        };
+        command.arg(label);
     }
     let mut child = command
         .args(["application", "ReSolibre", "login", key])

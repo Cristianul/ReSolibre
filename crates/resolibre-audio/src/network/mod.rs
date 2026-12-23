@@ -30,6 +30,7 @@ const DEADLINE: Duration = Duration::from_secs(6);
 pub struct NetworkTrack {
     request: Vec<u8>,
     has_open_facts: bool,
+    smb: bool,
 }
 
 impl NetworkTrack {
@@ -112,6 +113,7 @@ impl NetworkTrack {
             return Ok(Self {
                 request: Vec::new(),
                 has_open_facts: false,
+                smb,
             });
         }
         if scheme == "sftp" && user.is_empty() {
@@ -146,6 +148,7 @@ impl NetworkTrack {
         Ok(Self {
             request: bytes,
             has_open_facts: smb || scheme == "sftp",
+            smb,
         })
     }
 }
@@ -176,6 +179,7 @@ pub(crate) struct Source {
     offset: AtomicU64,
     probe_budget: Option<AtomicU64>,
     has_open_facts: bool,
+    smb: bool,
     playback_key: std::sync::OnceLock<[u8; 32]>,
 }
 
@@ -200,6 +204,7 @@ impl Source {
             offset: 0.into(),
             probe_budget: None,
             has_open_facts: track.has_open_facts,
+            smb: track.smb,
             playback_key: Default::default(),
         });
         #[cfg(unix)]
@@ -283,9 +288,9 @@ impl Source {
         if self.size.load(Ordering::Acquire) != 0 {
             return Ok(());
         }
-        // The helper already has these facts for SMB and SFTP. Avoid extra FTP
-        // commands on the playback path. Only the demux thread talks to the helper.
-        if let Some(key) = self.prepare_index(&self.cancelled, self.has_open_facts)? {
+        // Only the demux thread talks to the helper. FTP may lack an MDTM stamp,
+        // in which case playback continues without verified remote edge processing.
+        if let Some(key) = self.prepare_index(&self.cancelled, true)? {
             let _ = self.playback_key.set(key);
         }
         Ok(())
@@ -293,6 +298,15 @@ impl Source {
 
     /// Shares the retained stream's source and account stamp without moving its cursor.
     pub(crate) fn playback_key(&self) -> Option<[u8; 32]> {
+        // Keep the existing MIX eligibility policy for protocols with open-time facts.
+        if !self.has_open_facts {
+            return None;
+        }
+        self.edge_key()
+    }
+
+    /// Match the separate edge decoder's read to this actual opened network recording.
+    pub(crate) fn edge_key(&self) -> Option<[u8; 32]> {
         self.playback_key.get().copied()
     }
 
@@ -327,7 +341,13 @@ impl Source {
 
     /// A serialized absolute request has exactly one reply. Only known EOF returns zero.
     fn read_at_cursor(&self, output: &mut [u8]) -> io::Result<i64> {
-        self.read_chunk(output, &self.cancelled, Instant::now() + DEADLINE)
+        // An expired SMB handle may need one verified reopen within the same read.
+        let budget = if self.smb && self.probe_budget.is_none() {
+            DEADLINE * 2
+        } else {
+            DEADLINE
+        };
+        self.read_chunk(output, &self.cancelled, Instant::now() + budget)
     }
 
     /// Bound both the response and the total transfer, even on a short or delayed reply.

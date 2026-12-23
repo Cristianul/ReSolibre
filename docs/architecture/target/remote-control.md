@@ -2,14 +2,12 @@
 
 ## Timing and scope
 
-Implement remote control when mobile or web development begins. Prepare typed
-core commands/events now; do not ship an unused network listener in the first
-desktop release. The first network scope is the same LAN, without mandatory
+The [Android/desktop prototype](../features/mobile.md) accepts requests from either side. The first network scope is the same LAN, without mandatory
 ReSolibre accounts or a central identity service. Internet connectivity is later.
 
 The playback device owns music access, session, queue, output, app volume and EQ. A
 controller sends authorized commands and displays confirmed state. A phone
-changing the PC's EQ changes processing on the PC, not on the phone.
+changing the PC's EQ changes processing on the PC.
 Source credentials remain with the playback device.
 
 Controllers browse the target device's authorized library/playlists through
@@ -23,18 +21,38 @@ multiroom remains outside this plan.
 
 ## Pairing experience and identity
 
-Proposed experience:
-
-1. The user enables pairing on the playback device.
-2. It displays a short-lived, single-use invitation/QR.
-3. The controller scans/enters it; the playback device confirms the association.
-4. Each authorized device retains its own identity and protected credentials.
-5. The user can inspect and revoke a single paired device.
+1. Start private LAN discovery on desktop launch and on first use of Devices
+   on mobile. Desktop Off persists even with a saved route. Keep loopback
+   available. Either side can select a Suggested device or add an IP with +.
+2. The receiver shows a short-lived request with device name and comparison
+   code. Approve or decline. The initiator checks the same code.
+3. Choose a connected device to use the main player, EQ and Library with its
+   session. Disconnect ends the session and keeps trust.
+4. Automatically restore the last verified connection on startup or link loss.
+   The original caller retries on the private subnet or loopback. Accept a
+   retry only for matching saved routes and mutually pinned Noise static keys.
+   Never show an approval prompt for a background retry. Restore the selected
+   player only with fresh state. Disconnect cancels retries and retains pins.
+   Forget device revokes the connected peer. Forget all clears local pins.
+   A changed, unknown or revoked key requires both users to compare again.
 
 Use established authenticated/encrypted transport and cryptographic libraries.
 Do not design a custom cryptographic protocol, share one permanent master-key
-file across devices, or treat LAN discovery as authorization. The concrete
-protocol/credential format remains open until the implementation threat model.
+file across devices, or treat LAN discovery as authorization. The current prototype assumes hostile LAN peers. It uses snow Noise XX
+with fresh session keys, a versioned prologue and first-use comparison of
+48 bits of the handshake hash. Only mutual approval enables sharing. A user who skips comparison can authorize the wrong device.
+PC receives on 43187, Android on 43188. UDP announces a bounded name
+and role on the local subnet. TCP carries pairing and controls. Allow a single request
+at a time. Confirmation expires after 60 seconds. The name is an unverified
+hint. Never publish these ports on the internet. Each fresh encrypted channel
+scopes ordered frames and target revisions. Version 4 queues one action
+plus the latest volume. Records allow 60,000 bytes, 48 labels and 150 ms
+idle or 35 ms interactive pacing. A 512 × 512 RGB cover
+uses 32 ordered chunks at 15 ms pacing. No peer paths or image URLs.
+Store the local identity and up to eight pins in Secret Service or Windows
+Credential Manager, or encrypted by an Android Keystore key. Keep the last
+address, role, label and player choice with the corresponding pin. Never persist
+codes, commands or plaintext keys in the profile.
 
 ## Commands and state
 
@@ -52,7 +70,7 @@ mDNS is an optional discovery mechanism, not the control protocol or authorizati
 Evaluate WebSocket or another suitable transport for the same logical commands,
 snapshots and events over direct reachable LAN and optional companion routing.
 Keep domain handling shared; transport adapters must preserve authorization,
-request identity and replay/stale rejection. No transport is selected yet.
+request identity and replay/stale rejection. Browser transport remains open.
 
 ```mermaid
 sequenceDiagram
@@ -60,11 +78,11 @@ sequenceDiagram
     participant C as Controller
     participant P as Playback device
     participant E as Core / audio
-    U->>P: Enable pairing
-    P-->>U: Temporary invitation
-    U->>C: Scan / enter invitation
+    U->>C: Connect to device
     C->>P: Request association
-    U->>P: Confirm device
+    P-->>U: Show requesting device and comparison code
+    U->>P: Approve matching request
+    U->>C: Confirm matching code
     P-->>C: Establish device authorization
     C->>P: Typed seek or EQ command
     P->>E: Validate and apply
@@ -123,6 +141,6 @@ not dependencies or commitments to operate a hosted service.
 ## Verification
 
 Follow [security/privacy](security-and-privacy.md) and the
-[test plan](../../testing/test-plan.md): unauthorized commands, invitation
+[test plan](../../testing/test-plan.md): unauthorized commands, request
 expiry/reuse, revoked devices, replay, reconnect, stale sessions, concurrent
-controllers and private-data disclosure. No remote runtime exists today.
+controllers and private-data disclosure. Test failed vault reads and writes.

@@ -2,6 +2,7 @@
 
 mod analysis_window;
 mod artwork;
+mod devices;
 mod equalizer;
 mod file_import;
 mod instance;
@@ -115,6 +116,7 @@ fn run(use_x11: bool) -> Result<(), &'static str> {
     controller.borrow_mut().start_default_storage();
     window.set_initializing(true);
     presentation::connect(&window, &controller);
+    devices::connect(&window, &controller);
     let windows = window_group::SharedGroup::default();
     let playlist =
         playlist_window::connect(&window, controller.borrow().import_inbox(), windows.clone());
@@ -215,7 +217,7 @@ fn submit(
     controller: &Rc<RefCell<presentation::Controller>>,
     command: Command,
 ) {
-    controller.borrow_mut().submit(window, command);
+    controller.borrow_mut().dispatch(window, command);
 }
 
 #[cfg(test)]

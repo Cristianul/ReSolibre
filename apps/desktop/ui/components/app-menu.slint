@@ -110,7 +110,7 @@ export component ResetDialog inherits Rectangle {
                 Text {
                     text: root.failure != "" ? root.failure : root.cache-only
                         ? @tr("Clear cached tags, durations and audio analyses. Your library, music, settings and saved logins will stay. ReSolibre will close. The cache rebuilds as you use the player.")
-                        : @tr("Remove library entries, analyses, cached metadata, EQ presets, saved network login and settings. Original music files are kept. ReSolibre will close.");
+                        : @tr("Remove Library, cache, analyses, EQ presets, paired devices, network login and settings. Original music files are kept. ReSolibre will close.");
                     color: root.failure == "" ? Theme.muted : Theme.error;
                     wrap: word-wrap; font-size: 13px;
                 }

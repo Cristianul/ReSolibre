@@ -35,7 +35,8 @@ and account. Edits clear drafts. Forget clears both stores.
 folder login once, prompting on missing credentials or failure. Stop invalidates
 late retries. Imports reconnect offline descendants. System media hides tags/art.
 [MIX](dj-mix.md) opens a separate stream per connected queue entry.
-Previews bypass MIX. Hold-scan and TRIM/FADE stay local.
+Previews bypass MIX and TRIM/FADE. Hold-scan stays local. Library TRIM/FADE
+uses the current analysis copy when file facts and audio stream match.
 
 Import and Reconnect check [cache](analysis-cache.md) after login and file access.
 Keys use account, address, size and timestamps, plus SMB file ID or SSH host key.
@@ -65,8 +66,10 @@ Stop scan or failure leaves Library intact (50,000 tracks, 32 MiB of paths).
 Skip reported links, special files and unsupported names. Do not rely on FTP
 to report server-side links. Reject embedded login, traversal and escapes.
 
-One 64 KiB read at a time. Open and reply deadlines are six seconds. Only
-a known end offset yields EOF. Stop interrupts even a stalled reader.
+Reads ≤64 KiB. Six-second opens and replies, 12 s for SMB playback reads.
+A failed SMB read can reopen once per block, twice per stream. Resume the
+same offset only for matching file ID, size and timestamps. Stop interrupts
+stalls. Only known EOF ends a track.
 
 ## Related Docs
 

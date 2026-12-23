@@ -80,6 +80,7 @@ fn bounded_reads_and_eof() {
         offset: 0.into(),
         probe_budget: None,
         has_open_facts: false,
+        smb: false,
         playback_key: Default::default(),
     };
     let mut buffer = [0; 5];
@@ -266,6 +267,13 @@ fn loopback() {
         mix(
             Directory::new(&address, &user, &password).unwrap(),
             scheme.starts_with("smb") || scheme == "sftp",
+        );
+        return;
+    }
+    if matches!(case.as_str(), "edges" | "unstamped") {
+        network_edges(
+            Directory::new(&address, &user, &password).unwrap(),
+            case == "edges",
         );
         return;
     }
@@ -823,5 +831,60 @@ fn mixed_sources(folder: Directory) {
         });
         assert_eq!(adopted.network, index == 1);
         assert_eq!(adopted.generation, ready.generation + 1);
+    }
+}
+
+/// A real remote transport seek must respect measured bounds, including after a live toggle.
+fn network_edges(folder: Directory, verified: bool) {
+    use crate::session::EdgeStatus;
+    use resolibre_core::{playback_edges::EdgeAction, queue::QueueAction};
+
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    let batch = folder.expand(&AtomicBool::new(false)).unwrap();
+    session
+        .submit(Action::ImportNetwork {
+            batch,
+            replace: false,
+        })
+        .unwrap();
+    let initial = wait(&session, "import", |s| s.tracks.len() == 1);
+    session
+        .submit(Action::Edges(EdgeAction::ToggleTrim))
+        .unwrap();
+    session
+        .submit(Action::Queue(QueueAction::Select(initial.tracks[0].id)))
+        .unwrap();
+    let expected_status = if verified {
+        EdgeStatus::Ready
+    } else {
+        EdgeStatus::Unavailable
+    };
+    let view = wait(&session, "trim", |s| {
+        s.network && s.state == SessionState::Playing && s.edge_status == expected_status
+    });
+    assert!(view.duration.is_some_and(|d| (d - 12.).abs() < 0.1));
+    session.submit(Action::SetPlaying(false)).unwrap();
+    wait(&session, "pause", |s| s.state == SessionState::Paused);
+    let start = if verified { 2. } else { 0. };
+    for (seconds, expected, disable) in [(6., 6., false), (0., start, false), (0., 0., true)] {
+        if disable {
+            session
+                .submit(Action::Edges(EdgeAction::ToggleTrim))
+                .unwrap();
+            wait(&session, "trim off", |s| s.edge_status == EdgeStatus::Off);
+        }
+        let revision = session
+            .submit(Action::MediaSeek {
+                generation: view.generation,
+                id: view.media_track_id().unwrap(),
+                seconds,
+                relative: false,
+            })
+            .unwrap();
+        wait(&session, "seek", |s| {
+            s.revision >= revision
+                && s.state == SessionState::Paused
+                && s.position.is_some_and(|p| (p - expected).abs() < 0.2)
+        });
     }
 }

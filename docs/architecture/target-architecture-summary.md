@@ -6,7 +6,7 @@ A personal GPL-3.0-only player; monetization is not required. Local use needs no
 ReSolibre account, cloud, companion server, telemetry or external requests.
 Sources may need credentials. Users own their music and playlists.
 
-Linux first (Fedora, Debian, Ubuntu), with a native Windows x64 prototype. Android follows; macOS/iOS
+Linux first (Fedora, Debian, Ubuntu), with a native Windows x64 prototype. Android prototype; macOS/iOS
 where feasible and an offline-capable web client are later targets. Source order
 is local, direct SMB/FTP, Jellyfin and Navidrome. Spotify/YouTube
 Music are exploratory only, subject to authorized APIs and terms.
@@ -77,8 +77,7 @@ See [security/privacy](target/security-and-privacy.md).
 
 ## Connected clients and delivery
 
-[Remote](target/remote-control.md): account-free paired LAN control comes with
-mobile/web work, internet later. The target device owns its library, queue, output
+[Remote](target/remote-control.md): Android and desktop pair on LAN. Internet later. The target device owns its library, queue, output
 and app volume. Handoff and file transfer are distinct later capabilities. An
 optional companion/web/cloud must never become necessary for local playback or
 direct LAN control.

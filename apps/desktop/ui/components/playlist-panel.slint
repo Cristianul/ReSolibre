@@ -31,6 +31,7 @@ export component PlaylistPanel inherits Rectangle {
     function close-search() { root.search-query = ""; root.search-open = false; queue.focus(); }
     in property <int> current: -1;
     in property <int> other-current: -1;
+    in property <bool> external;
     in property <bool> picking;
     in property <bool> closing;
     in property <bool> playing;
@@ -108,7 +109,7 @@ export component PlaylistPanel inherits Rectangle {
                 label: @tr("Open files");
                 caption: root.narrow ? "" : @tr("Open");
                 icon: @image-url("../assets/folder-open.svg");
-                enabled: !root.picking && !root.closing;
+                enabled: !root.external && !root.picking && !root.closing;
                 clicked => { root.open-files(); }
             }
             search-button := ActionButton {
@@ -124,12 +125,12 @@ export component PlaylistPanel inherits Rectangle {
             analysis-button := ActionButton {
                 x: search-button.x + search-button.width + 5px; y: open-button.y; height: open-button.height;
                 width: 98px; compact: true;
-                caption: root.analysis-busy ? @tr("Cancel · {}", root.analysis-pending) : root.selected-ids.length > 1 ? @tr("Analyze ({})", root.selected-ids.length) : @tr("Analyze all");
+                caption: root.external ? @tr("On device") : root.analysis-busy ? @tr("Cancel · {}", root.analysis-pending) : root.selected-ids.length > 1 ? @tr("Analyze ({})", root.selected-ids.length) : @tr("Analyze all");
                 show-icon: root.analysis-pending < 100;
                 label: root.analysis-busy ? @tr("Cancel library analysis") : root.selected-ids.length > 1 ? @tr("Analyze selected") : @tr("Analyze all library tracks");
                 accessible-description: root.analysis-busy ? @tr("{} pending", root.analysis-pending) : "";
                 icon: root.analysis-busy ? @image-url("../assets/x.svg") : @image-url("../assets/analysis.svg");
-                enabled: !root.closing && root.total-tracks > 0;
+                enabled: !root.external && !root.closing && root.total-tracks > 0;
                 clicked => { if root.analysis-busy { root.cancel-analysis(); } else if root.selected-ids.length > 1 { root.analyze-track(root.selected-id); } else { root.analyze-all(); } }
             }
             VerticalLayout {

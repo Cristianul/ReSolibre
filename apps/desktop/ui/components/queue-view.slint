@@ -29,6 +29,7 @@ export component QueueView inherits FocusScope {
     callback remove(string);
     callback reorder(string, string, bool);
     private property <string> pressed-id;
+    private property <string> click-id;
     private property <string> pressed-analysis;
     private property <bool> dragging;
     private property <bool> suppress-double;
@@ -59,7 +60,7 @@ export component QueueView inherits FocusScope {
     public function cancel() {
         root.pressed-id = ""; root.dragging = false; root.insertion = -1;
         root.pressed-analysis = "";
-        root.menu-id = ""; root.suppress-double = true;
+        root.menu-id = ""; root.click-id = ""; root.suppress-double = true;
     }
     // Reveal the current occurrence only on explicit request, preserving normal browsing scroll.
     public function reveal-current() {
@@ -101,10 +102,13 @@ export component QueueView inherits FocusScope {
     }
     changed enabled => { if !root.enabled { root.cancel(); } }
     changed tracks => {
-        root.cancel();
+        // Indexing replaces labels even during a press. Keep only a plain click on the same occurrence.
+        if root.dragging || root.click-id == "" || root.index-of(root.click-id) != root.row-at(root.press-y) {
+            root.cancel();
+        }
         if root.index-of(root.selected-id) < 0 { root.selected-id = ""; }
     }
-    focus-lost(reason) => { root.pressed-id = ""; root.pressed-analysis = ""; root.dragging = false; root.insertion = -1; root.suppress-double = true; }
+    focus-lost(reason) => { root.click-id = ""; root.pressed-id = ""; root.pressed-analysis = ""; root.dragging = false; root.insertion = -1; root.suppress-double = true; }
     key-pressed(event) => {
         if event.text == Key.Escape { root.cancel(); root.focus(); return accept; }
         if event.text == Key.Return && root.index-of(root.selected-id) >= 0 {
@@ -145,6 +149,7 @@ export component QueueView inherits FocusScope {
         pointer-event(event) => {
             if event.kind == PointerEventKind.cancel { root.cancel(); }
             if event.kind == PointerEventKind.down {
+                let previous-click = root.click-id;
                 root.cancel(); root.focus();
                 let index = root.row-at(self.mouse-y);
                 let analysis-id = root.analysis-at(self.mouse-x, self.mouse-y);
@@ -157,7 +162,8 @@ export component QueueView inherits FocusScope {
                     }
                     if event.button == PointerEventButton.left && !event.modifiers.control && !event.modifiers.shift {
                         root.pressed-id = root.selected-id; root.press-y = self.mouse-y;
-                        root.suppress-double = false;
+                        root.suppress-double = previous-click != id;
+                        root.click-id = root.pressed-id;
                     }
                     if event.button == PointerEventButton.right {
                         if !root.contains-id(root.selected-ids, id) { root.choose-row(id, false, false); }
@@ -180,7 +186,7 @@ export component QueueView inherits FocusScope {
                 root.pressed-analysis = "";
             }
             if root.pressed-id != "" && abs(self.mouse-y - root.press-y) > 6px {
-                root.dragging = true; root.suppress-double = true;
+                root.dragging = true; root.click-id = ""; root.suppress-double = true;
             }
             if root.dragging { root.insertion = clamp(round((self.mouse-y - root.scroll) / Theme.queue-row-height), 0, root.tracks.length); }
         }

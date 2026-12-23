@@ -19,7 +19,7 @@ failed scan or disconnected share is not an empty source or a deletion request.
 
 Remember credentials only on request through the OS secret store; catalog
 rows hold opaque references. Store failure offers session-only use or an error,
-never plaintext fallback. Future device credentials are individually revocable.
+never plaintext fallback. Device credentials are individually revocable.
 Secrets cannot enter themes, playlists, metadata exports or diagnostics.
 
 Paths, share names, URLs, tags, artwork and listening history may be private.
@@ -53,7 +53,7 @@ cache is assumed. Related local changes are transactional. If future sensitive
 writes/pairing need durable audit records, define privacy, retention and
 atomicity; best-effort logs are not atomic audit evidence.
 
-Future remote transport needs encryption/authentication, narrow commands,
+LAN transport requires encryption/authentication, narrow commands,
 revocation, stale/replay rejection, size/rate limits and reconnect handling.
 See [remote target](remote-control.md).
 

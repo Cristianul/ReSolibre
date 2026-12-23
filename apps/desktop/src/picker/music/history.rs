@@ -6,10 +6,10 @@ use std::path::Path;
 
 #[cfg(target_os = "linux")]
 #[path = "history/linux.rs"]
-mod vault;
+pub(crate) mod vault;
 #[cfg(windows)]
 #[path = "history/windows.rs"]
-mod vault;
+pub(crate) mod vault;
 
 pub(crate) const FILE: &str = "network-v1.json";
 const INVALID: &str = "Cannot read the last network location";

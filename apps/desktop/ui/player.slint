@@ -1,3 +1,5 @@
+import { Devices, SuggestedDevice } from "devices.slint";
+export { Devices, SuggestedDevice }
 import { MusicPicker, MusicPlace, MusicEntry } from "music-picker.slint";
 export { MusicPicker, MusicPlace, MusicEntry }
 import { NetworkDialog } from "components/network-dialog.slint";
@@ -174,6 +176,9 @@ export component PlayerWindow inherits Window {
     callback play-pause();
     callback stop();
     callback previous();
+    in property <bool> external;
+    in property <string> device-name;
+    callback devices();
     callback next();
     callback scan-pressed();
     callback scan-started(bool);
@@ -284,7 +289,7 @@ export component PlayerWindow inherits Window {
                 spectrum: root.spectrum;
                 preamp-minimum: root.eq-preamp-minimum; preamp-maximum: root.eq-preamp-maximum;
                 bands: root.eq-bands; eq-enabled: root.eq-enabled; preamp: root.eq-preamp;
-                presets: root.eq-presets; store-busy: root.eq-store-busy;
+                presets: root.eq-presets; store-busy: root.eq-store-busy || root.external;
                 preset-index <=> root.eq-preset-index; notice: root.eq-notice;
                 enabled: (!root.closing && !root.settings-loading) && root.eq-expanded;
                 change-band(index, value) => { root.eq-band(index, value); }
@@ -311,6 +316,7 @@ export component PlayerWindow inherits Window {
                     minimize => { root.minimized = true; }
                     toggle-maximize => { root.maximized = !root.maximized; }
                     request-close => { root.close(); }
+                    ActionButton { width: root.external ? 114px : 64px; compact: true; active: root.external; quiet: true; show-icon: false; caption: root.external ? root.device-name : @tr("Devices"); label: @tr("Devices"); enabled: !root.closing && !root.settings-loading; clicked => { root.devices(); } }
                     themes-menu := ActionButton { width: 32px; compact: true; quiet: true; icon: @image-url("assets/menu.svg"); label: @tr("Application menu"); enabled: (!root.closing && !root.settings-loading); clicked => { root.app-menu-open = !root.app-menu-open; } }
                 }
                 HorizontalLayout {

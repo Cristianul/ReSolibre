@@ -6,7 +6,7 @@
 | --- | --- |
 | First desktop targets | Fedora, Debian and Ubuntu Linux |
 | Next desktop target | Windows; native x64 prototype build implemented, release qualification pending |
-| Future clients | Android; macOS/iOS where feasible; offline-capable web |
+| Additional clients | Android prototype; macOS/iOS where feasible; offline-capable web |
 | Contributor editors | VSCodium and IntelliJ; editor-independent project |
 | Native language/build | Rustup/Cargo; native dependency tooling only as needed |
 | Documentation | English Markdown, Mermaid, plain tables/trees |
@@ -77,7 +77,7 @@ Reevaluate playlists after Jellyfin; implement only if needed, otherwise defer.
 Skin packages/classic compatibility move near the end and do not gate sources.
 
 These slices reflect the revised priorities. The core must remain reusable throughout.
-Navidrome, tag editing/deletion, mobile/web remote control and
+Navidrome, tag editing/deletion, web remote control and
 internet access follow their explicitly scoped phases.
 
 The additive [product roadmap](../../plans/product-roadmap.md) sequences new

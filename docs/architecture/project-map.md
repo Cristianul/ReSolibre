@@ -7,4 +7,4 @@
 - [Roadmap](../plans/product-roadmap.md), [local plan](../plans/local-desktop-player-plan.md).
 - [Tests](../testing/test-plan.md), [decisions](target/open-decisions.md).
 
-Maps route; features describe code; targets describe intent. Update routes with code.
+[Mobile and LAN](features/mobile.md).

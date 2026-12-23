@@ -35,6 +35,15 @@ VERIFICATION = (TARGET + "security-and-privacy.md", TEST_PLAN)
 # These are complete task-specific contexts, not arbitrary chunks sized to pass.
 # Add required feature leaves/guidance here whenever routing or behavior changes.
 READING_FLOWS = {
+    "mobile-system-media": CORE_CONTEXT + VERIFICATION + (
+        "apps/mobile/AGENTS.md", ARCH + "features/mobile.md", ARCH + "features/mobile-system-media.md",
+    ),
+    "mobile-playback": CORE_CONTEXT + VERIFICATION + (
+        "apps/mobile/AGENTS.md", ARCH + "features/mobile.md", "docs/testing/mobile-validation.md",
+    ),
+    "mobile-devices": CORE_CONTEXT + DESKTOP_CONTEXT + (
+        "apps/mobile/AGENTS.md", ARCH + "features/mobile.md", TARGET + "remote-control.md",
+    ),
     "system-media": CORE_CONTEXT + DESKTOP_CONTEXT + VERIFICATION + (
         ARCH + "features/system-media.md",
     ),

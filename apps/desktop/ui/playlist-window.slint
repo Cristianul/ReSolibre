@@ -71,6 +71,7 @@ export component PlaylistWindow inherits Window {
     }
     // Cancel a view gesture without issuing a queue mutation.
     public function cancel-interaction() { panel.cancel(); }
+    in property <bool> external;
     in property <bool> picking;
     in property <bool> closing;
     in property <string> error-message;
@@ -131,7 +132,7 @@ export component PlaylistWindow inherits Window {
                 contains-id(ids, id) => { root.contains-id(ids, id) }
                 selected-id <=> root.selected-id; playing: root.playing;
                     motion-enabled: root.motion-enabled && !root.minimized; spectrum: root.spectrum;
-                    picking: root.picking; closing: root.closing;
+                    external: root.external; picking: root.picking; closing: root.closing;
                     scroll <=> root.playlist-scroll;
                     open-files => { panel.cancel(); root.open-files(); }
                     select-track(id) => { root.select-track(id); }

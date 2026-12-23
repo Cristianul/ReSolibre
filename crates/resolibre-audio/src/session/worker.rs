@@ -321,8 +321,8 @@ impl Worker {
                     | Command::InspectTrack { .. }
             );
         if preview_only
-            || (self.snapshot.network
-                && matches!(command, Command::Scan { .. } | Command::Edges(_)))
+            || (self.snapshot.network && matches!(command, Command::Scan { .. }))
+            || (self.previewing_network() && matches!(command, Command::Edges(_)))
         {
             self.snapshot.error = Some("Stop network playback to use this control".into());
             return Ok(());
@@ -990,7 +990,11 @@ impl Worker {
             full_analysis_waiting,
             lookahead_priority,
         );
-        let available = !self.rhythm.busy() && !rhythm_priority && !mixing_audibly;
+        // Do not restart a preempted batch while the selected stream is still opening.
+        let available = self.snapshot.state != SessionState::Loading
+            && !self.rhythm.busy()
+            && !rhythm_priority
+            && !mixing_audibly;
         if ready && available && self.snapshot.mix_enabled {
             self.analysis
                 .prioritize_next(&self.queue, &mut self.snapshot);
@@ -1155,6 +1159,9 @@ impl Worker {
         self.audio_wait_started = None;
         if !self.snapshot.network {
             self.edges.prepare(player, &mut self.snapshot)?;
+        } else if self.snapshot.current.is_some() {
+            self.edges
+                .prepare_network(player, &mut self.snapshot, self.analysis.network_edges)?;
         }
         if player.equalizer_rate() == 0 {
             // Initial TRIM or an excluded live edge sought; wait for its replacement graph.

@@ -33,7 +33,7 @@ audio, targeting 60 frames/s independently of analysis within resource budgets.
 Pause freezes; stop/EOF clears; hidden/minimized views suspend animation.
 The [focused plan](../../plans/track-analysis-plan.md)
 records prerequisites and acceptance. [Track facts](../features/track-information.md)
-also work on Linux/Windows; mobile adapters and device validation remain pending.
+also work on Linux/Windows; Android has BPM and edge analysis only.
 
 ## Shared background execution
 

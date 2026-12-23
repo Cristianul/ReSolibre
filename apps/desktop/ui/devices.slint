@@ -1,0 +1,128 @@
+import { ListView } from "std-widgets.slint";
+export struct SuggestedDevice { name: string, address: string }
+import { Theme } from "components/theme.slint";
+import { TextField } from "components/text-field.slint";
+import { ActionButton } from "components/controls.slint";
+
+component Key inherits ActionButton {
+    compact: true; show-icon: false; label: self.caption; height: 32px;
+}
+
+// Connection and destination only. All playback controls stay in PlayerWindow.
+export component Devices inherits Window {
+    title: @tr("ReSolibre · Devices");
+    background: Theme.panel;
+    width: 410px; height: root.connected ? 196px : root.compare ? 214px : 336px;
+    in-out property <string> address;
+    in-out property <bool> adding;
+    in property <[SuggestedDevice]> suggestions;
+    in property <bool> discovering;
+    in property <string> local-address;
+    in property <string> status;
+    in property <string> warning;
+    in property <string> device;
+    in property <bool> compare;
+    in property <bool> pending;
+    in property <bool> incoming;
+    in property <bool> connected;
+    in property <bool> external;
+    callback pair(string);
+    callback add-address(string);
+    callback discover(bool);
+    callback confirm(string);
+    callback disconnect();
+    callback forget(bool);
+    in property <int> pairings;
+    in property <string> storage;
+
+    callback select(bool);
+
+    VerticalLayout {
+        padding: 14px; spacing: 8px;
+        HorizontalLayout {
+            Text { text: root.connected ? @tr("Playback device") : root.compare ? (root.incoming ? @tr("{} wants to connect",root.device) : @tr("Connecting to {}",root.device)) : @tr("Devices");
+                color: Theme.text; font-size: 16px; font-weight: 600; overflow: elide; vertical-alignment: center; }
+            if !root.connected && !root.pending && !root.compare: Key {
+                caption: root.adding ? @tr("Cancel") : "+"; label: root.adding ? @tr("Cancel") : @tr("Add by IP");
+                width: root.adding ? 72px : 34px; caption-size: root.adding ? 12px : 20px;
+                clicked => { root.adding = !root.adding; }
+            }
+            if !root.compare && (root.connected || root.pending): Key { caption: @tr("Disconnect"); width: 92px; clicked => { root.disconnect(); } }
+            if !root.connected && root.external: Key { caption: @tr("This PC"); width: 86px; clicked => { root.select(false); } }
+        }
+        if root.connected: VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                Key { caption: @tr("This PC"); active: !root.external; clicked => { root.select(false); } }
+                Key { caption: root.device; active: root.external; clicked => { root.select(true); } }
+            }
+            Text { text: @tr("Player and Library follow your selection."); color: Theme.muted; font-size: 12px; }
+        }
+        if root.compare: VerticalLayout {
+            spacing: 8px;
+            Text { text: root.status; color: Theme.accent; font-size: 18px; horizontal-alignment: center; }
+            Text { text: @tr("Check both codes. Confirm to remember this device and share both queues, artwork and playback controls."); color: Theme.text; wrap: word-wrap; font-size: 13px; }
+            HorizontalLayout {
+                spacing: 8px;
+                Key { caption: root.incoming ? @tr("Decline") : @tr("Cancel"); clicked => { root.disconnect(); } }
+                Key { caption: root.pending ? @tr("Waiting…") : @tr("Confirm"); enabled: !root.pending; clicked => { root.confirm(root.status); } }
+            }
+        }
+        if !root.connected && !root.compare: VerticalLayout {
+            spacing: 7px;
+            if root.adding && !root.pending: HorizontalLayout {
+                spacing: 6px; height: 32px;
+                TextField {
+                    label: @tr("Phone address"); placeholder: @tr("Phone IP or 127.0.0.1 for USB");
+                    text <=> root.address; autofocus: true;
+                    accepted => { root.add-address(root.address); }
+                    dismissed => { root.adding = false; }
+                }
+                Key { caption: @tr("Add"); active: true; width: 62px; clicked => { root.add-address(root.address); } }
+            }
+            Text { text: root.pending ? @tr("Connecting…") : @tr("Suggested"); color: Theme.accent; font-weight: 600; font-size: 13px; height: 18px; }
+            Rectangle {
+                background: Theme.inset; border-radius: 5px;
+                if root.suggestions.length == 0 && !root.pending: Text {
+                    text: root.discovering ? @tr("Looking for phones…\nOpen Devices on your phone or add its IP with +.")
+                        : @tr("Discovery is off. Add an address with +.");
+                    color: Theme.muted; font-size: 12px; wrap: word-wrap;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                ListView {
+                    for row in root.suggestions: Key {
+                        height: 38px; align-left: true; list-entry: true; caption-size: 13px;
+                        caption: row.name + "   ·   " + row.address;
+                        enabled: !root.pending;
+                        clicked => { root.pair(row.address); }
+                    }
+                }
+            }
+            Text {
+                text: root.warning != "" ? root.warning : root.discovering ? @tr("Select a phone to connect.") : @tr("Use 127.0.0.1 for configured USB.");
+                color: root.warning != "" ? Theme.text : Theme.muted; height: 30px;
+                wrap: word-wrap; font-size: 12px; vertical-alignment: center;
+            }
+            HorizontalLayout {
+                spacing: 8px; height: 32px;
+                Text { text: root.local-address == "" ? @tr("This PC") : @tr("This PC   ·   {}", root.local-address);
+                    color: Theme.text; font-size: 12px; vertical-alignment: center; }
+                Key {
+                    width: 108px; active: root.discovering; enabled: !root.pending;
+                    caption: root.discovering ? @tr("Discovery on") : @tr("Discovery off");
+                    clicked => { root.discover(!root.discovering); }
+                }
+            }
+        }
+        if !root.compare && !root.pending: HorizontalLayout {
+            height: 32px; spacing: 6px;
+            Text { text: root.storage != "" ? root.storage : @tr("Remembered devices · {}",root.pairings);
+                color: Theme.muted; font-size: 12px; vertical-alignment: center; wrap: word-wrap; }
+            if root.connected || root.pairings > 0 || root.storage != "": Key {
+                width: 110px; caption: root.connected ? @tr("Forget device") : @tr("Forget all");
+                clicked => { root.forget(!root.connected); }
+            }
+        }
+    }
+}

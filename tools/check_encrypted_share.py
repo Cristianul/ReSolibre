@@ -87,7 +87,7 @@ def check(directory, binary, wrapper, large):
         time.sleep(1)
         require(server.poll() is None, "private Samba server failed to start")
         run(binary, directory, "shares", "smb3", 15445, "", password, account="root")
-        for case, name in [("capture", "clip.flac"), ("journey", "long.wav"), ("library", "Album"), ("index", "Index"), ("mix", "Mix")]:
+        for case, name in [("capture", "clip.flac"), ("journey", "long.wav"), ("library", "Album"), ("index", "Index"), ("edges", "Trim"), ("mix", "Mix")]:
             run(binary, directory, case, "smb3", 15445, name, password, account="root")
         after = {item: snapshot(item) for item in music.rglob("*") if item.is_file()}
         require(before == after, "SMB3 source changed")

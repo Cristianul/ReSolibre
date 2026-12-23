@@ -1,6 +1,6 @@
 # Cross-area feature index
 
-Implemented: [Network Library](network-playback.md), [audio](local-playback.md), [desktop](local-desktop-player.md),
+Implemented: [Mobile/LAN](mobile.md), [Network Library](network-playback.md), [audio](local-playback.md), [desktop](local-desktop-player.md),
 [order](queue-playback-order.md), [queue gestures](playlist-interactions.md), [search](library-search.md), [hold scanning](transport-scan.md), [EQ](local-equalizer.md), [TRIM/FADE](playback-edges.md), [MIX](dj-mix.md). Targets:
 
 | Planned flow | Target |
@@ -10,12 +10,11 @@ Implemented: [Network Library](network-playback.md), [audio](local-playback.md),
 | Skin import/preferences → layouts → shared session | [Interface](../target/interface-and-themes.md) |
 | Controller → pairing/transport → player | [Remote](../target/remote-control.md) |
 
-Update leaves with code. Register complete reading
-flows in `tools/check_docs.py` (32 KiB including guidance).
+Update leaves and `tools/check_docs.py` with code (32 KiB per flow including rules).
 
 [Session persistence](session-persistence.md): saved intent.
 [Profile reset](profile-reset.md): menu/reset.
-[Media and tray](system-media.md).
+[Media and tray](system-media.md) · [Phone controls](mobile-system-media.md).
 [Keyboard shortcuts](keyboard-shortcuts.md): focused application actions.
 
 [Detachable Library](detachable-playlist.md): queue/snapping.

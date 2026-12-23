@@ -72,6 +72,7 @@ pub fn clear(path: &Path, scope: Scope) -> Result<(), &'static str> {
     }
     if scope == Scope::Profile {
         crate::picker::music::history::clear_secret(path)?;
+        crate::devices::vault::clear(path)?;
     }
     for path in files {
         fs::remove_file(path).map_err(|_| "Cannot finish application reset")?;
@@ -110,7 +111,10 @@ fn collect(directory: &File, kind: &str, files: &mut Vec<PathBuf>) -> Result<(),
         let known = match kind {
             "root" => matches!(
                 name,
-                "session-v1.bin" | "equalizer-v1.txt" | crate::picker::music::history::FILE
+                "session-v1.bin"
+                    | "equalizer-v1.txt"
+                    | crate::picker::music::history::FILE
+                    | crate::devices::vault::FILE
             ),
             "analysis" => matches!(
                 name,
@@ -150,7 +154,10 @@ fn transaction_file(name: &str, kind: &str) -> bool {
     match kind {
         "root" => matches!(
             target,
-            "session-v1.bin" | "equalizer-v1.txt" | crate::picker::music::history::FILE
+            "session-v1.bin"
+                | "equalizer-v1.txt"
+                | crate::picker::music::history::FILE
+                | crate::devices::vault::FILE
         ),
         "eq-presets" => target.ends_with(".resolibre-eq"),
         _ => false,

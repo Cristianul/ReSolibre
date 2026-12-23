@@ -1,19 +1,17 @@
 # Network playback validation
 
-Linux x86_64, 2026-12-22. Use profile `network-playback`. All servers were
-isolated by request. The [stress plan](../plans/smb-playback-plan.md) stays active.
+Linux x86_64, 2026-12-22. Profile `network-playback`, isolated servers. The [stress plan](../plans/smb-playback-plan.md) stays active.
 
 ## Reproduction
 
-Follow the [native setup](../development/native-environment.md). The reader uses
-`/usr/bin/python3` on Linux. For SMB use [libsmb2 7.0.0](https://github.com/sahlberg/libsmb2/releases/tag/libsmb2-7.0.0)
+[Native setup](../development/native-environment.md), Linux `/usr/bin/python3`, [libsmb2 7.0.0](https://github.com/sahlberg/libsmb2/releases/tag/libsmb2-7.0.0)
 (LGPL-2.1-or-later). Observed tag archive SHA-256
 `494c238c7b067781d5ceaa89bb588add88d3e6ad3733fb1f65d296ac23fc5590`.
-From a separate source directory run
+In a separate source tree run
 `cmake -B build -DENABLE_LIBKRB5=OFF -DENABLE_GSSAPI=OFF -DCMAKE_BUILD_TYPE=Release`
 and `cmake --build build --target smb2`. Put `build/lib/libsmb2.so.7.0.0` at
-`.local/native/usr/lib64/libsmb2.so.7` or install this ABI through the system.
-Rebuild the player after changing the embedded reader. Tests use FFmpeg and OpenSSL.
+`.local/native/usr/lib64/libsmb2.so.7` or install system-wide.
+Rebuild after reader changes. Tests need FFmpeg and OpenSSL.
 
 ```sh
 python3 -m venv .local/network/env
@@ -58,9 +56,11 @@ measurements. The helper uses the same OS account.
 
 ## Observations
 
-- 38 Linux loopback and seven Samba cases passed, including shares, guest/signed SMB2, SMB3,
+- 47 Linux loopback and seven Samba cases passed, including shares, guest/signed SMB2, SMB3,
   FTP and FTPS. PCM markers verified 440/880 Hz. WAV/FLAC tests covered pause,
   seek to 103 s, stale seeks, stalled reads, cancellation and recovery.
+- Signed SMB resumed after handle expiry, rejected a changed file.
+  TRIM skipped silence and bypassed unstamped FTP.
 - Recursive import, paused Next, removal, offline restore, reconnect and
   Replace passed. Missing/empty folders, malformed media, bad login, SMB1,
   unavailable encryption and invalid CA were rejected. Names, hashes, modes

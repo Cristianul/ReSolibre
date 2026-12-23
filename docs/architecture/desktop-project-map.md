@@ -1,6 +1,6 @@
 # Desktop map
 
-[Rules](../../apps/desktop/AGENTS.md).
+[Rules](../../apps/desktop/AGENTS.md) · [Devices](features/mobile.md)
 
 | Path | Purpose |
 | --- | --- |
@@ -14,7 +14,7 @@
 | [UI](../../apps/desktop/ui/player.slint) | [Analysis](features/track-analysis.md)/[batch](features/library-analysis.md) |
 | [Media](features/system-media.md) | [Network](features/network-playback.md), tray |
 | [Shortcuts](features/keyboard-shortcuts.md) | Keys |
-| Controls | [Selection](features/playlist-interactions.md)/[search](features/library-search.md) |
+| Controls | [Selection and playback](features/playlist-interactions.md)/[search](features/library-search.md) |
 | [Style](features/player-appearance.md) | [Tags](features/track-metadata.md); [info](features/track-information.md) |
 | [Tests](../../apps/desktop/src/ui_tests.rs) | Journeys |
 

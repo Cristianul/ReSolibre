@@ -83,7 +83,7 @@ impl TrackInput {
                 })
             }
             Self::Network { track, cover } => {
-                let need_key = config.is_some() || track.has_open_facts();
+                let need_key = cover || config.is_some() || track.has_open_facts();
                 let source = crate::network::Source::start(track).map_err(|_| UNAVAILABLE)?;
                 let facts = source
                     .prepare_index(cancel, need_key)
@@ -126,7 +126,43 @@ impl TrackInput {
     }
 }
 
+/// A complete measurement is usable only for this account, original file and selected stream.
+#[derive(Clone, Copy)]
+pub(crate) struct NetworkEdges {
+    pub key: [u8; 32],
+    pub stream: u32,
+    pub analysis: resolibre_core::playback_edges::EdgeAnalysis,
+}
+
+/// Reuse the current track's verified temporary copy, including on a spectrum cache hit.
+/// Finish the cheap bounds pass before starting expensive spectral analysis.
+fn network_edges(
+    file: &File,
+    key: SourceKey,
+    facts: [u8; 32],
+    cancel: &AtomicBool,
+) -> Option<NetworkEdges> {
+    let deadline = Duration::from_secs(15);
+    original_audio::native::decode(
+        file.try_clone().ok()?,
+        key,
+        cancel,
+        deadline,
+        |reader, started| {
+            let stream = reader.selected_stream();
+            let analysis = original_audio::pcm::decode(reader, cancel, started, deadline)?;
+            Ok(NetworkEdges {
+                key: facts,
+                stream,
+                analysis,
+            })
+        },
+    )
+    .ok()
+}
+
 pub(crate) struct TrackJob {
+    pub(crate) bounds: Receiver<Option<NetworkEdges>>,
     cancel: Arc<AtomicBool>,
     progress: Arc<AtomicU64>,
     phase: Arc<AtomicUsize>,
@@ -162,6 +198,8 @@ impl TrackJob {
         let worker_phase = Arc::clone(&phase);
         let worker_cancel = Arc::clone(&cancel);
         let worker_progress = Arc::clone(&progress);
+        let current_network = matches!(&input, TrackInput::Network { cover: true, .. });
+        let (bounds_sender, bounds) = mpsc::sync_channel(1);
         let (metadata_sender, metadata) = mpsc::sync_channel(1);
         let (preview_sender, preview_receiver) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
@@ -172,6 +210,10 @@ impl TrackJob {
                     Prepared::Hit(report, digest) => return Ok((report, Some(digest))),
                     Prepared::Opened { file, key, facts } => (file, key, facts),
                 };
+                if current_network {
+                    let measured = worker_key.get().and_then(|facts| network_edges(&file, key, *facts, &worker_cancel));
+                    let _ = bounds_sender.try_send(measured);
+                }
                 let retained = file.try_clone().map_err(|_| UNAVAILABLE)?;
                 let mut cached = crate::analysis_cache::CachedInput::open(
                     cache_config.as_deref(),
@@ -295,6 +337,7 @@ impl TrackJob {
             phase,
             digest: None,
             network_key,
+            bounds,
             metadata,
             preview_receiver,
             preview: None,

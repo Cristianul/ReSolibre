@@ -101,11 +101,20 @@ pub fn initialize(window: &PlayerWindow) {
 
 /// Shows worker-confirmed target gains; native smoothing may still be converging to that intent.
 pub fn show(window: &PlayerWindow, snapshot: &Snapshot) {
-    let gains = snapshot.equalizer.bands();
-    let available = if snapshot.eq_sample_rate == 0 {
+    show_settings(window, snapshot.equalizer, snapshot.eq_sample_rate);
+}
+
+/// Reuse the same live band model for either confirmed playback target.
+pub(super) fn show_settings(
+    window: &PlayerWindow,
+    eq: resolibre_core::equalizer::Equalizer,
+    rate: u32,
+) {
+    let gains = eq.bands();
+    let available = if rate == 0 {
         [true; 10]
     } else {
-        active_bands(snapshot.eq_sample_rate)
+        active_bands(rate)
     };
     let rows: Vec<_> = FREQUENCIES
         .iter()
@@ -134,6 +143,6 @@ pub fn show(window: &PlayerWindow, snapshot: &Snapshot) {
     } else {
         window.set_eq_bands(ModelRc::new(VecModel::from(rows)));
     }
-    window.set_eq_enabled(snapshot.equalizer.enabled());
-    window.set_eq_preamp(snapshot.equalizer.preamp() as f32);
+    window.set_eq_enabled(eq.enabled());
+    window.set_eq_preamp(eq.preamp() as f32);
 }

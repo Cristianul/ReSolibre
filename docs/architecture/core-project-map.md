@@ -1,6 +1,6 @@
 # Core map
 
-[Rules](../../crates/AGENTS.md).
+[Rules](../../crates/AGENTS.md) · [Devices](features/mobile.md)
 
 | Path | Purpose |
 | --- | --- |
@@ -11,7 +11,7 @@
 | [Platform I/O](../../crates/resolibre-audio/src/platform.rs) | [Windows](../development/windows-native.md) retained files/pipes |
 | [Analysis](features/track-analysis.md) | [Live](features/live-spectrum.md)/[cache](features/analysis-cache.md)/[batch](features/library-analysis.md) |
 | [Provenance](features/lossy-source-detection.md) | Lossy-source evidence |
-| [Metadata](features/track-metadata.md) | Cached tags/covers |
+| [Metadata](features/track-metadata.md) | Tags, covers, priority |
 | [local-play](../../crates/resolibre-audio/examples/local-play.rs) | CLI/memory |
 | [Tests](../../crates/resolibre-audio/tests/local_playback.rs) | Playback |
 | [CLI](../../tools/check_local_playback.py) | Isolation |

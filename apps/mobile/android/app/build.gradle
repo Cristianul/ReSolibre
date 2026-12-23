@@ -1,0 +1,38 @@
+apply plugin: "com.android.application"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "com.facebook.react"
+
+// Bundle Hermes even for the installable emulator build. Metro is optional.
+react {
+    debuggableVariants = []
+    autolinkLibrariesWithApp()
+}
+
+def mobileCore = tasks.register("mobileCore", Exec) {
+    workingDir file("../..")
+    commandLine "bash", "build-native.sh"
+}
+
+tasks.named("preBuild").configure { dependsOn(mobileCore) }
+
+android {
+    ndkVersion rootProject.ext.ndkVersion
+    buildToolsVersion rootProject.ext.buildToolsVersion
+    compileSdk rootProject.ext.compileSdkVersion
+
+    namespace "com.resolibre"
+    defaultConfig {
+        applicationId "com.resolibre"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 1
+        versionName "1.0"
+    }
+}
+
+dependencies {
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-session:1.8.0")
+    implementation("com.facebook.react:react-android")
+    implementation("com.facebook.react:hermes-android")
+}

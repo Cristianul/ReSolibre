@@ -133,7 +133,7 @@ def main():
             run(binary, root, "failure", "sftp", port, "clip.wav", secrets.token_hex(16))
             require(login.attempted.is_set(), "trusted host never reached authentication")
             for case, name in [("capture", "clip.flac"), ("journey", "long.wav"),
-                               ("library", "Album"), ("index", "Index"), ("mix", "Mix")]:
+                               ("library", "Album"), ("index", "Index"), ("edges", "Trim"), ("mix", "Mix")]:
                 if not args.wine_worker or case != "capture":
                     run(binary, root, case, "sftp", port, name, login.password)
             require(before == {item: snapshot(item) for item in music.rglob("*") if item.is_file()},

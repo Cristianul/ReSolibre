@@ -34,7 +34,7 @@ Preset loading waits for profile access. If access fails, controls remain blocke
 until reopening; window Close remains available. A reset failure stays visible with a Close
 button; old autosave state cannot resume. No worker is detached during shutdown.
 
-Only full reset removes the remembered network password from the OS vault.
+Full reset clears the OS vault login and paired devices.
 Only known root settings, SQLite cache files, preset files and recognized atomic-write
 leftovers are removed. Bounded enumeration validates everything first. Retained
 directory descriptors anchor removal; links, hard links, special files, unexpected

@@ -64,7 +64,7 @@ impl MetadataRuntime {
             .as_ref()
             .is_some_and(|pending| !ids.contains(&pending.id))
         {
-            self.pending = None;
+            self.cancel_local();
         }
         self.select(queue.current_id(), snapshot);
         ids
@@ -96,12 +96,19 @@ impl MetadataRuntime {
             .and_then(|details| details.duration_seconds)
     }
 
+    /// Signal the single local reader without joining it on the playback control path.
+    fn cancel_local(&self) {
+        if let Some(pending) = &self.pending {
+            pending.job.cancel();
+        }
+    }
+
     /// Clears old artwork immediately, prioritizing the newly selected track over background labels.
     pub fn select(&mut self, current: Option<u64>, snapshot: &mut Snapshot) {
         if self.current == current {
             return;
         }
-        self.pending = None;
+        self.cancel_local();
         self.current = current;
         self.cover_attempted = current.is_some()
             && current == self.preview
@@ -131,7 +138,7 @@ impl MetadataRuntime {
             .as_ref()
             .is_some_and(|pending| !pending.cover || Some(pending.id) == self.preview)
         {
-            self.pending = None;
+            self.cancel_local();
         }
         self.preview = next;
         self.preview_attempted = false;
@@ -143,7 +150,10 @@ impl MetadataRuntime {
 
     /// Reopening an occurrence revalidates its source; repeated playback cannot reuse a replaced cover.
     pub fn reload(&mut self, snapshot: &mut Snapshot) {
-        self.pending = None;
+        self.cancel_local();
+        if let Some(id) = self.current {
+            self.prioritize_network(id);
+        }
         self.cover_attempted = false;
         snapshot.tags = Arc::default();
         snapshot.cover = None;
@@ -175,7 +185,7 @@ impl MetadataRuntime {
             if let Ok(records) = result {
                 let ids: HashSet<_> = queue.entries().iter().map(|entry| entry.id).collect();
                 for (id, details) in records {
-                    if ids.contains(&id) {
+                    if ids.contains(&id) && !self.labels.contains_key(&id) {
                         self.labels.insert(
                             id,
                             CachedMetadata {
@@ -205,6 +215,26 @@ impl MetadataRuntime {
         if self.network_pending.insert(id) {
             self.network_queue.push_back(id);
         }
+    }
+
+    /// Promote only authorized, outstanding probes. Reap an interrupted reader before starting another.
+    fn prioritize_network(&mut self, id: u64) {
+        if !self.network_pending.contains(&id) {
+            return;
+        }
+        if let Some((active, job)) = &self.network_probe {
+            if *active == id && !job.is_cancelled() {
+                return;
+            }
+            if !job.is_cancelled() {
+                job.cancel();
+                if self.network_pending.insert(*active) {
+                    self.network_queue.push_front(*active);
+                }
+            }
+        }
+        self.network_queue.retain(|queued| *queued != id);
+        self.network_queue.push_front(id);
     }
 
     /// Cancel header work without joining the reader on the control thread.
@@ -370,17 +400,16 @@ impl MetadataRuntime {
     /// Polls one job and schedules current artwork before unprobed playlist rows; playback never waits.
     pub fn tick(&mut self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) {
         self.select(queue.current_id(), snapshot);
-        if !self.restore_cached(queue, snapshot) {
-            return;
-        }
+        let warmed = self.restore_cached(queue, snapshot);
         if let Some(pending) = self.pending.as_mut() {
             let Some(result) = pending.job.poll() else {
                 return;
             };
             let id = pending.id;
             let cover = pending.cover;
+            let cancelled = pending.job.is_cancelled();
             self.pending = None;
-            if let Some(index) = queue.index_of(id) {
+            if !cancelled && let Some(index) = queue.index_of(id) {
                 self.apply_details(queue, snapshot, index, cover, result);
             }
         }
@@ -389,6 +418,10 @@ impl MetadataRuntime {
             .current()
             .filter(local)
             .filter(|_| !self.cover_attempted);
+        // A selected file need not wait for a stat of every other file in the Library.
+        if !warmed && current.is_none() {
+            return;
+        }
         let preview = self
             .preview
             .filter(|_| !self.preview_attempted)
@@ -444,6 +477,65 @@ impl MetadataRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Navigation can overtake an in-flight header, but cannot start unauthorized or cancelled work.
+    #[test]
+    fn playback_promotes_only_pending_headers_and_resumes_interrupted_work() {
+        let mut runtime = MetadataRuntime::default();
+        let mut snapshot = Snapshot::default();
+        let directory = tempfile::tempdir().unwrap();
+        let job = Job::start(directory.path().join("missing.wav"), false).unwrap();
+        runtime.network_probe = Some((1, job));
+        for id in 2..=5 {
+            runtime.queue_network(id);
+        }
+
+        runtime.prioritize_network(99);
+        assert!(!runtime.network_probe.as_ref().unwrap().1.is_cancelled());
+        runtime.select(Some(5), &mut snapshot);
+        runtime.reload(&mut snapshot);
+        assert!(runtime.network_probe.as_ref().unwrap().1.is_cancelled());
+        assert_eq!(runtime.network_queue, [5, 1, 2, 3, 4]);
+
+        runtime.prioritize_network(4);
+        runtime.prioritize_network(4);
+        assert_eq!(runtime.network_queue, [4, 5, 1, 2, 3]);
+        assert_eq!(runtime.network_pending.len(), 5);
+        runtime.cancel_network();
+        runtime.prioritize_network(4);
+        assert!(runtime.network_queue.is_empty());
+        assert!(runtime.network_pending.is_empty());
+    }
+
+    /// The selected local row overtakes the batch and cancelled work stays unpublished.
+    #[test]
+    fn switching_tracks_reaps_the_old_probe_before_reading_the_selection() {
+        let mut runtime = MetadataRuntime::default();
+        let mut snapshot = Snapshot::default();
+        let mut queue = Queue::with_seed(42);
+        let directory = tempfile::tempdir().unwrap();
+        queue.append(vec![
+            directory.path().join("a.wav"),
+            directory.path().join("b.wav"),
+        ]);
+        queue.select(0);
+        runtime.tick(&queue, &mut snapshot);
+        let old = queue.current_id().unwrap();
+
+        queue.select(1);
+        runtime.select(queue.current_id(), &mut snapshot);
+        assert!(runtime.pending.as_ref().unwrap().job.is_cancelled());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while runtime.pending.as_ref().unwrap().id == old {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+            runtime.tick(&queue, &mut snapshot);
+        }
+        let selected = runtime.pending.as_ref().unwrap();
+        assert_eq!(Some(selected.id), queue.current_id());
+        assert!(selected.cover);
+        assert!(!runtime.labels.contains_key(&old));
+    }
 
     /// A completed preview becomes the selected cover, while unfinished work remains pending.
     #[test]

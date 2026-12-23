@@ -31,7 +31,7 @@ HOST = "127.0.0.1"
 
 
 @contextmanager
-def share(directory, password="", modern=True, stalled=None):
+def share(directory, password="", modern=True, stalled=None, interrupt=None):
     """Expose just an owned read-only folder on a kernel-assigned loopback port."""
     peer = smbserver.SimpleSMBServer(listenAddress=HOST, listenPort=0)
     peer.setSMB2Support(modern)
@@ -48,6 +48,19 @@ def share(directory, password="", modern=True, stalled=None):
 
     for command in (smb3structs.SMB2_WRITE, smb3structs.SMB2_SET_INFO):
         server.hookSmb2Command(command, forbid_write)
+    if interrupt is not None:
+        reads = 0
+
+        def interrupt_read(*args):
+            """Expire one active handle after successful reads, keeping the server alive."""
+            nonlocal reads
+            reads += 1
+            if reads == 5:
+                interrupt()
+                return [smb3structs.SMB2Error()], None, 0xC0000128
+            return original(*args)
+
+        original = server.hookSmb2Command(smb3structs.SMB2_READ, interrupt_read)
     if stalled:
         entered, release = stalled
 
@@ -72,7 +85,7 @@ def share(directory, password="", modern=True, stalled=None):
 
 
 @contextmanager
-def ftp(directory, certificate=None, password=""):
+def ftp(directory, certificate=None, password="", timestamps=True):
     """Serve binary reads only. The optional temporary TLS listener requires both channels."""
     auth = DummyAuthorizer()
     if certificate:
@@ -84,6 +97,9 @@ def ftp(directory, certificate=None, password=""):
     else:
         auth.add_anonymous(str(directory), perm="elr")
         handler = type("PrivateFTP", (FTPHandler,), {})
+    if not timestamps:
+        handler.proto_cmds = handler.proto_cmds.copy()
+        handler.proto_cmds.pop("MDTM")
     handler.authorizer = auth
     server = FTPServer((HOST, 0), handler, ioloop=IOLoop())
     thread = threading.Thread(target=server.serve_forever,
@@ -120,6 +136,11 @@ def fixture(directory):
     index = directory / "Index"
     index.mkdir()
     (index / "Bad.wav").write_bytes(b"not audio")
+    trim = directory / "Trim"
+    trim.mkdir()
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "sine=frequency=440:sample_rate=44100:duration=8,adelay=2000:all=1,apad=pad_dur=2",
+                    trim / "Silence.flac"], check=True, timeout=15)
     mix = directory / "Mix"
     mix.mkdir()
     # Independent 120 and 125 BPM pulse trains exercise tempo changes across a handover.
@@ -180,6 +201,7 @@ def verify_tls(binary, directory, music, password):
     with ftp(music, cert, password) as port:
         run(binary, directory, "failure", "ftps", port, "clip.wav", password)
         run(binary, directory, "index", "ftps", port, "Index", password, cert)
+        run(binary, directory, "edges", "ftps", port, "Trim", password, cert)
         run(binary, directory, "library", "ftps", port, "Album", password, cert)
         run(binary, directory, "capture", "ftps", port, "clip.flac", password, cert)
         run(binary, directory, "journey", "ftps", port, "long.wav", password, cert)
@@ -258,6 +280,7 @@ def main():
             for scheme, peer in [("smb", share), ("ftp", ftp)]:
                 with peer(music) as port:
                     run(binary, directory, "index", scheme, port, "Index")
+                    run(binary, directory, "edges", scheme, port, "Trim")
                     if scheme == "smb":
                         run(binary, directory, "mix", scheme, port, "Mix")
                     run(binary, directory, "library", scheme, port, "Album")
@@ -267,8 +290,24 @@ def main():
             print("PASS Windows SMB and FTP library and playback under Wine")
             return
         password = secrets.token_hex(16)
+        interrupted = threading.Event()
+        with share(music, password, interrupt=interrupted.set) as port:
+            run(binary, directory, "journey", "smb", port, "long.wav", password)
+            require(interrupted.is_set(), "SMB handle interruption was not reached")
+        replaced = directory / "replacement"
+        replaced.mkdir()
+        shutil.copyfile(music / "long.wav", replaced / "long.wav")
+
+        def replace_fixture():
+            """Simulate a different track occupying the same name during reconnection."""
+            shutil.copyfile(music / "clip.wav", replaced / "other.wav")
+            os.replace(replaced / "other.wav", replaced / "long.wav")
+
+        with share(replaced, password, interrupt=replace_fixture) as port:
+            run(binary, directory, "failure", "smb", port, "long.wav", password)
         with share(music, password) as port:
             run(binary, directory, "index", "smb", port, "Index", password)
+            run(binary, directory, "edges", "smb", port, "Trim", password)
             run(binary, directory, "mix", "smb", port, "Mix", password)
             run(binary, directory, "mixed", "smb", port, "Mix", password)
             run(binary, directory, "library", "smb", port, "Album", password)
@@ -297,12 +336,15 @@ def main():
             run(binary, directory, "failure", "smb", port, "clip.wav")
         with ftp(music) as port:
             run(binary, directory, "index", "ftp", port, "Index")
+            run(binary, directory, "edges", "ftp", port, "Trim")
             run(binary, directory, "mix", "ftp", port, "Mix")
             run(binary, directory, "library", "ftp", port, "Album")
             for ext in ("wav", "flac"):
                 run(binary, directory, "capture", "ftp", port, f"clip.{ext}")
                 run(binary, directory, "journey", "ftp", port, f"long.{ext}")
             run(binary, directory, "failure", "ftp", port, "missing.wav")
+        with ftp(music, timestamps=False) as port:
+            run(binary, directory, "unstamped", "ftp", port, "Trim")
         verify_tls(binary, directory, music, password)
         with socket.socket() as stalled:
             stalled.bind((HOST, 0))

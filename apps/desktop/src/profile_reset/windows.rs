@@ -53,6 +53,7 @@ pub fn clear(path: &Path, scope: Scope) -> Result<(), &'static str> {
     }
     if scope == Scope::Profile {
         crate::picker::music::history::clear_secret(path)?;
+        crate::devices::vault::clear(path)?;
     }
     for file in files {
         let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
@@ -94,7 +95,10 @@ fn collect(directory: &Path, kind: &str, files: &mut Vec<File>) -> Result<(), &'
         let known = match kind {
             "root" => matches!(
                 name,
-                "session-v1.bin" | "equalizer-v1.txt" | crate::picker::music::history::FILE
+                "session-v1.bin"
+                    | "equalizer-v1.txt"
+                    | crate::picker::music::history::FILE
+                    | crate::devices::vault::FILE
             ),
             "analysis" => matches!(
                 name,

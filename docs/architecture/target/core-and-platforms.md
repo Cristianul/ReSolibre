@@ -91,12 +91,10 @@ implements bounded typed commands and one native owner; see the
 - Windows now reuses shared native playback in the [x64 prototype](../../development/windows-native.md);
   retained-file, pipe, profile and window differences live in native adapters.
   Credentials and release qualification remain future work. Evaluate macOS later.
-- Android/iOS need audio-session, interruption, background-playback and storage
-  integration; a shared core does not remove these requirements.
+- [Android](../features/mobile.md) uses Media3. iOS still needs native playback.
 - Web reuses portable behavior through WebAssembly where practical. Its
   decoder, output, source access and persistence must follow browser limits.
-- Mobile/web UI frameworks and the exact exported binding ABI are open.
-  Keep boundaries narrow now without generating unused client scaffolds.
+- Mobile uses React Native and TypeScript with Android JNI. Web remains open.
 
 See [open decisions](open-decisions.md) and
 [test plan](../../testing/test-plan.md). A buildable portable-core test target

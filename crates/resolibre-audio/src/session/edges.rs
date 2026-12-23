@@ -32,6 +32,44 @@ impl EdgeRuntime {
         self.region = None;
     }
 
+    /// A remote stream never lends its cursor to a decoder. Accept only the current generation's
+    /// verified recording and native audio stream, then use the same bounds policy as local audio.
+    pub fn prepare_network(
+        &mut self,
+        player: &mut LocalPlayer,
+        snapshot: &mut Snapshot,
+        measured: Option<Option<crate::track_analysis::NetworkEdges>>,
+    ) -> Result<(), PlaybackError> {
+        if snapshot.edges.needs_analysis() && self.analysis.is_none() {
+            if let Some(result) = measured {
+                let key = match &player.input {
+                    crate::Input::Network(source) => source.edge_key(),
+                    _ => None,
+                };
+                self.analysis = result
+                    .filter(|bounds| {
+                        Some(bounds.key) == key
+                            && player.audio_stream_index().ok() == Some(bounds.stream)
+                    })
+                    .map(|bounds| bounds.analysis);
+            }
+            if self.analysis.is_none() {
+                snapshot.edge_status = if !matches!(
+                    snapshot.analysis,
+                    super::AnalysisStatus::Idle | super::AnalysisStatus::Running { .. }
+                ) || measured.is_some()
+                {
+                    EdgeStatus::Unavailable
+                } else {
+                    EdgeStatus::Pending
+                };
+                return Ok(());
+            }
+        }
+        self.prepare(player, snapshot)?;
+        Ok(())
+    }
+
     /// Measures without pausing playback; reports whether final bounds are ready for MIX planning.
     pub fn prepare(
         &mut self,

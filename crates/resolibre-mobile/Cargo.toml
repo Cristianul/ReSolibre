@@ -1,0 +1,27 @@
+[package]
+name = "resolibre-mobile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+resolibre-core = { path = "../resolibre-core" }
+symphonia = { version = "=0.6.1", default-features = false, features = ["flac","mp3","pcm","wav","isomp4","aac","ogg","vorbis"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.21.1"
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+serde_json = "=1.0.154"
+resolibre-link = { path = "../resolibre-link" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json = "=1.0.154"
+resolibre-link = { path = "../resolibre-link" }
+tempfile = "3"

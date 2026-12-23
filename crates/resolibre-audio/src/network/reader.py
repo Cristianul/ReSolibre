@@ -1,6 +1,7 @@
 """One private source process per stream, metadata probe, analysis or directory request."""
 
 import ctypes as c
+import errno
 import ftplib
 import hashlib
 import json
@@ -168,15 +169,23 @@ class Share:
         count = min(self.maximum, count)
         data = c.create_string_buffer(count)
         size = self.lib.smb2_pread(self.ctx, self.handle, data, count, offset)
+        if size in (-errno.EACCES, -errno.EPERM):
+            raise PermissionError
         if not 0 < size <= count:
-            raise OSError
+            raise ConnectionError
         return data.raw[:size]
+
+    def discard(self):
+        """Drop a failed context without sending another request over the broken connection."""
+        if self.ctx:
+            self.lib.smb2_destroy_context(self.ctx)
+            self.ctx = self.handle = None
 
     def close(self):
         """Release the handle before its owning context on ordinary shutdown."""
         if self.handle:
             self.lib.smb2_close(self.ctx, self.handle)
-        self.lib.smb2_destroy_context(self.ctx)
+        self.discard()
 
 
 class Transfer:
@@ -377,6 +386,7 @@ def serve():
         output = sys.stdout.buffer
         output.write(struct.pack(">Q", source.size))
         output.flush()
+        reconnects = 0
         while header := sys.stdin.buffer.read(12):
             offset, count = struct.unpack(">QI", header)
             if count == 0 and offset == 0:
@@ -390,7 +400,21 @@ def serve():
                 return
             if not 0 < count <= LIMIT or offset + count > source.size:
                 raise ValueError
-            data = source.read(offset, count)
+            try:
+                data = source.read(offset, count)
+            except ConnectionError:
+                # The parent has not received any bytes of this block. Only resume a
+                # stamped SMB handle with the same scope, file ID, size and timestamps.
+                if not isinstance(source, Share) or reconnects >= 2 or not any(source.initial[2]):
+                    raise
+                original = source.initial
+                source.discard()
+                reconnects += 1
+                time.sleep(0.1)
+                source = Share(*request)
+                if source.initial != original:
+                    raise OSError
+                data = source.read(offset, count)
             if not 0 < len(data) <= count:
                 raise OSError
             output.write(struct.pack(">I", len(data)) + data)

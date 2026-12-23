@@ -15,7 +15,8 @@ pub(super) enum DropBatch {
 impl Controller {
     /// Open one shared explorer from either host, excluding overlapping scans and preset transfers.
     pub(super) fn pick(&mut self, window: &PlayerWindow, append: bool) {
-        if self.preset_picker.is_some()
+        if window.get_external()
+            || self.preset_picker.is_some()
             || self.picker.is_some()
             || self.close_started.is_some()
             || self.restoring()

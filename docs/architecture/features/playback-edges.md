@@ -39,6 +39,9 @@ respects the latest pause intent. Stop/navigation cancel stale work. Partial
 results never change playback bounds.
 MIX waits for the current track's final TRIM bounds before planning an overlap;
 the current audio continues during that wait.
+Imported [network audio](network-playback.md) uses the current analysis copy
+with a 15-second decode deadline. Missing or mismatched file facts or stream
+leave original bounds. Remote seek uses the playing stream identity.
 Audio heard before measurement completes uses the original bounds and bypassed
 fade filters; a very short opening may finish before its fade is available.
 

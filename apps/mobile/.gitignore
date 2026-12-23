@@ -1,0 +1,12 @@
+node_modules/
+.gradle/
+.kotlin/
+build/
+*.keystore
+local.properties
+Pods/
+.xcode.env.local
+xcuserdata/
+*.so
+*.apk
+.cxx/

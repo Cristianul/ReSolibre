@@ -244,11 +244,7 @@ fn connect_accepts_hosts_and_share_paths_and_never_imports_a_server() {
         .set_accessible_value("192.0.2.122");
     assert_eq!(window.get_prefix(), "smb://");
     click(&window, "Network");
-    for path in [
-        "192.0.2.122",
-        "192.0.2.122/Whatever",
-        "nas:1445/Music/Disc",
-    ] {
+    for path in ["192.0.2.122", "192.0.2.122/Whatever", "nas:1445/Music/Disc"] {
         window.set_path(path.into());
         let Ok(Request::Connect(mut login)) = dialog.borrow().open(&window, false, false) else {
             panic!("expected a connect request");

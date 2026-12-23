@@ -321,6 +321,13 @@ impl PlaylistHost {
         window.set_drop_x(main.get_drop_x());
         window.set_drop_y(main.get_drop_y());
         window.set_import_status(main.get_import_status());
+        if window.get_external() != main.get_external() {
+            window.set_external(main.get_external());
+            window.set_selected_id(Default::default());
+            window.set_selected_ids(Default::default());
+            window.set_search_query(Default::default());
+            window.set_playlist_scroll(0.0);
+        }
         window.set_tracks(main.get_tracks());
         window.set_analysis_states(main.get_analysis_states());
         window.set_analysis_pending(main.get_analysis_pending());

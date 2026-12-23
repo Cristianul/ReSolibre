@@ -16,6 +16,7 @@ mod presets;
 mod reset;
 
 pub struct Controller {
+    pub(crate) devices: Option<crate::devices::Hub>,
     session: Session,
     storage: Option<crate::session_store::SessionStore>,
     pending_presets: Option<std::path::PathBuf>,
@@ -50,6 +51,7 @@ impl Controller {
     pub fn new(session: Session) -> Self {
         Self {
             session,
+            devices: None,
             storage: None,
             pending_presets: None,
             reset: Default::default(),
@@ -208,6 +210,17 @@ impl Controller {
         }
     }
 
+    /// Route visible player actions only. Incoming peer and OS events retain the local session.
+    pub(crate) fn dispatch(&mut self, window: &PlayerWindow, command: Command) {
+        if window.get_external() {
+            if let Some(hub) = self.devices.as_mut() {
+                hub.send(window, command);
+            }
+            return;
+        }
+        self.submit(window, command);
+    }
+
     /// Rejects stale observations until the latest accepted command is processed.
     pub fn submit(&mut self, window: &PlayerWindow, command: Command) {
         if self.close_started.is_some() || self.restoring() {
@@ -228,6 +241,9 @@ impl Controller {
 
     /// Cancels the chooser; refresh drains accepted commands before final save and cleanup.
     pub fn close(&mut self) {
+        if let Some(devices) = self.devices.as_ref() {
+            devices.closing();
+        }
         if matches!(
             self.reset,
             reset::ResetState::Failed | reset::ResetState::Done
@@ -280,6 +296,11 @@ impl Controller {
                 self.session.request_shutdown();
                 self.shutdown_requested = true;
             }
+            if self.devices.as_ref().is_some_and(|hub| hub.closing()) {
+                window.set_error_message("Finishing device storage…".into());
+                return;
+            }
+            self.devices.take();
             if !imports_finished {
                 window.set_error_message("Cancelling folder import…".into());
                 return;
@@ -321,6 +342,23 @@ impl Controller {
         let snapshot = self.session.snapshot();
         if snapshot.revision < self.expected_revision {
             return;
+        }
+        if let Some(devices) = self.devices.as_mut() {
+            let incoming = devices.tick(window, &snapshot);
+            if let Some(command) = incoming {
+                self.submit(window, command);
+            }
+            if window.get_external() {
+                self.spectrum.stop();
+                return;
+            }
+            if self.devices.as_mut().is_some_and(|hub| hub.restoring()) {
+                self.queue_revision = u64::MAX;
+                self.cover_revision = u64::MAX;
+                self.analysis_pending = usize::MAX;
+                self.analysis_marks = Default::default();
+                crate::artwork::show(window, None);
+            }
         }
         self.offer_reconnect(window, &snapshot);
         self.generation = snapshot.generation;
@@ -411,6 +449,12 @@ impl Controller {
         library: bool,
         position: (f32, f32),
     ) {
+        if window.get_external() {
+            self.imports.finish();
+            window.set_import_status("".into());
+            window.set_error_message("Switch to This PC to import music".into());
+            return;
+        }
         self.local_error = None;
         window.set_drop_playlist(library && window.get_playlist_visible());
         window.set_drop_x(position.0);
@@ -429,6 +473,7 @@ impl Controller {
         if choice != -1 && choice != 0 && choice != 1 {
             return;
         }
+        let choice = if window.get_external() { -1 } else { choice };
         if choice >= 0 && (self.close_started.is_some() || self.restoring()) {
             return;
         }
@@ -455,7 +500,7 @@ impl Controller {
 }
 
 /// Converts finite engine seconds into a display without claiming physical audio position.
-fn clock_label(seconds: Option<f64>) -> String {
+pub(crate) fn clock_label(seconds: Option<f64>) -> String {
     match seconds {
         Some(value) if value.is_finite() && value >= 0.0 => {
             let total = value.min(u32::MAX as f64) as u64;
@@ -704,6 +749,8 @@ pub fn connect(window: &PlayerWindow, controller: &Rc<RefCell<Controller>>) {
     window.on_previous(transport(window, controller, || Command::Previous));
     // Gesture state is independent: a snapshot can disable/cancel the slider while
     // the controller is already borrowed for refresh. Cancellation must not reborrow it.
+    let remote_gesture = Rc::new(Cell::new(None));
+    let remote = Rc::clone(&remote_gesture);
     let gesture_generation = Rc::new(Cell::new(None));
     let incoming_gesture = Rc::new(Cell::new(false));
     let incoming_target = Rc::new(Cell::new(None::<f64>));
@@ -715,8 +762,11 @@ pub fn connect(window: &PlayerWindow, controller: &Rc<RefCell<Controller>>) {
     window.on_seek_started(move || {
         let controls = controls.borrow();
         gesture.set(Some(controls.generation));
+        remote.set(controls.devices.as_ref().and_then(|hub| hub.seek_target()));
         let snapshot = controls.snapshot();
-        incoming.set(snapshot.display_next);
+        incoming.set(
+            snapshot.display_next && !controls.devices.as_ref().is_some_and(|hub| hub.external()),
+        );
         track_id.set(
             snapshot
                 .audible_next
@@ -731,10 +781,27 @@ pub fn connect(window: &PlayerWindow, controller: &Rc<RefCell<Controller>>) {
     let track_id = Rc::clone(&incoming_id);
     let controls = Rc::clone(controller);
     let weak = window.as_weak();
+    let remote = Rc::clone(&remote_gesture);
     window.on_seek_ended(move || {
-        if incoming.replace(false)
+        // Only the final pointer position crosses the link. A local gesture stays local.
+        if let Some(selected) = remote.take() {
+            if let Some(seconds) = target.take()
+                && let Some(window) = weak.upgrade()
+                && let Some(hub) = controls.borrow_mut().devices.as_mut()
+                && hub.seek_target() == Some(selected)
+            {
+                hub.send(
+                    &window,
+                    Command::Seek {
+                        generation: gesture.get().unwrap_or_default(),
+                        seconds,
+                    },
+                );
+            }
+        } else if incoming.replace(false)
             && let Some(seconds) = target.take()
             && let Some(window) = weak.upgrade()
+            && !window.get_external()
         {
             let snapshot = controls.borrow().snapshot();
             let generation = if snapshot
@@ -762,8 +829,11 @@ pub fn connect(window: &PlayerWindow, controller: &Rc<RefCell<Controller>>) {
     let controls = Rc::clone(controller);
     window.on_seek(move |seconds| {
         if let Some(window) = weak.upgrade() {
-            if incoming_gesture.get() {
+            if remote_gesture.get().is_some() || incoming_gesture.get() {
                 incoming_target.set(Some(seconds as f64));
+                return;
+            }
+            if gesture_generation.get().is_some() && window.get_external() {
                 return;
             }
             let generation = gesture_generation
@@ -797,7 +867,17 @@ pub fn connect(window: &PlayerWindow, controller: &Rc<RefCell<Controller>>) {
     });
     let weak = window.as_weak();
     let controls = Rc::clone(controller);
-    window.on_select_track(move |id| queue_action(&weak, &controls, id, QueueAction::Select));
+    window.on_select_track(move |id| {
+        if let Some(window) = weak.upgrade()
+            && window.get_external()
+        {
+            if let Some(hub) = controls.borrow_mut().devices.as_mut() {
+                hub.select(&window, &id);
+            }
+        } else {
+            queue_action(&weak, &controls, id, QueueAction::Select);
+        }
+    });
     let weak = window.as_weak();
     let controls = Rc::clone(controller);
     window.on_remove_track(move |id| queue_action(&weak, &controls, id, QueueAction::Remove));

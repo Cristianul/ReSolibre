@@ -275,7 +275,7 @@ impl Bridge {
                 Action::ToggleWindow => window.invoke_set_hidden(!window.get_in_tray() && ready),
                 _ => {
                     if let Some(command) = action.command() {
-                        crate::submit(window, controller, command);
+                        controller.borrow_mut().submit(window, command);
                     }
                 }
             }

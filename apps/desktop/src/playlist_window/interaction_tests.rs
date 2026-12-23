@@ -182,6 +182,54 @@ fn selection_activation_drag_and_context_delete() {
     }
 }
 
+/// A label refresh during the second press must keep the original occurrence playable.
+#[test]
+fn double_click_during_indexing() {
+    i_slint_backend_testing::init_no_event_loop();
+    let window = window();
+    let played = Rc::new(RefCell::new(Vec::new()));
+    let observed = played.clone();
+    window.on_select_track(move |id| observed.borrow_mut().push(id.to_string()));
+    let point = row_point(&window, 2);
+
+    pointer_click(&window, point);
+    mock_elapsed_time(Duration::from_millis(80));
+    pointer(&window, point, "down");
+    let mut tracks: Vec<_> = window.get_tracks().iter().collect();
+    tracks[1].duration = "4:12".into();
+    tracks[1].title = "Indexed title".into();
+    window.set_tracks(ModelRc::new(VecModel::from(tracks)));
+    mock_elapsed_time(Duration::from_millis(25));
+    pointer(&window, point, "up");
+    assert_eq!(*played.borrow(), ["9007199254740994"]);
+}
+
+/// A replacement at the same pointer position cannot inherit either press of a double click.
+#[test]
+fn double_click_does_not_follow_replaced_rows() {
+    i_slint_backend_testing::init_no_event_loop();
+    let window = window();
+    window.on_select_track(|_| panic!("stale occurrence"));
+    let point = row_point(&window, 2);
+
+    for during_press in [false, true] {
+        mock_elapsed_time(Duration::from_millis(600));
+        pointer_click(&window, point);
+        mock_elapsed_time(Duration::from_millis(80));
+        if during_press {
+            pointer(&window, point, "down");
+        }
+        let mut tracks: Vec<_> = window.get_tracks().iter().collect();
+        tracks.swap(0, 1);
+        window.set_tracks(ModelRc::new(VecModel::from(tracks)));
+        mock_elapsed_time(Duration::from_millis(25));
+        if !during_press {
+            pointer(&window, point, "down");
+        }
+        pointer(&window, point, "up");
+    }
+}
+
 /// Closing, model replacement and capture cancellation cannot commit a stale gesture.
 #[test]
 fn stale_and_disabled_gestures_do_not_edit() {

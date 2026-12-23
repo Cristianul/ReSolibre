@@ -12,20 +12,20 @@ The [analysis plan](../../plans/track-analysis-plan.md) remains separate and act
 
 ## Current Behavior
 
-[Network](network-playback.md) reuses verified labels or probes headers.
-Full probes supersede them. Never index temporary files.
+[Network](network-playback.md) verifies cached labels or probes headers.
+Playback promotes queued headers and requeues interrupted probes. Full probes
+supersede headers. Never index temporary files.
 
-The session loads unchanged local Library metadata from private SQLite storage in one
-background batch on restore. Metadata misses are probed. Container artist/title tags take precedence over the first audio stream's
-tags. Display `Artist – Title`, title alone when artist is absent, or the sanitized
-filename when title is absent/unreadable. Case-insensitive keys, Unicode, control/
-bidi neutralization and 160 characters per field apply. Both views share labels; paths/order/playback are unchanged.
+Local restore loads unchanged SQLite rows in bulk and probes misses. Selection
+bypasses restore. Late rows cannot replace fresh labels. Playback never waits
+for cancelled probes. Container tags override first-stream tags. Both views
+show `Artist – Title`, title alone or a sanitized filename. Match keys ignoring
+case, neutralize controls/bidi and cap fields at 160 Unicode characters.
+Paths, order and playback stay unchanged.
 
-One cancellable job prioritizes the selected occurrence, then the prepared MIX
-incoming occurrence. Only their embedded attached
-picture is decoded; ordinary video frames, folder images and remote artwork are
-excluded. The square cover uses centered fill; missing/rejected images retain the
-forest illustration. Changing/reopening an occurrence marks its new cover pending;
+One job reads embedded pictures for the selected track, then MIX next.
+Exclude ordinary video, folder art and external images. Center-fill square
+covers or show the forest fallback. Changing/reopening an occurrence marks its new cover pending;
 the UI retains the last image until a definitive cover or missing-art result on
 ordinary handover. During Next focus in an overlap, it shows the incoming cover
 or its loading fallback immediately. Accessibility reports loading during
@@ -51,8 +51,8 @@ per field. Only these eight allowed tags form the lowercase search text; filenam
 are included separately without directories. Search-only changes advance the queue
 presentation revision, while absent tags preserve the filename fallback unchanged.
 
-The same probe reads first-audio-stream duration (container fallback), validates
-finite 0..u32::MAX seconds, truncating fractions. Rows/totals show `mm:ss` below
+Duration uses the first audio stream, then container. Truncate finite
+0..u32::MAX seconds. Rows/totals show `mm:ss` below
 one hour, else `HH:mm:ss`. `library_duration.rs` sums all occurrences, independent
 of search/TRIM/FADE. Unknown: `--:--`; partial totals: `+`; empty: `00:00`.
 Durations refresh on queue revisions. `analysis/analysis.sqlite3` also holds bounded
