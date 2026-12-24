@@ -1,3 +1,4 @@
+import { MediaText } from "components/media-text.slint";
 import { NetworkBrowser } from "components/network-browser.slint";
 import { ListView } from "std-widgets.slint";
 import { Theme } from "components/theme.slint";
@@ -5,7 +6,7 @@ import { Branding } from "components/branding.slint";
 import { TextField } from "components/text-field.slint";
 import { ActionButton, Icon } from "components/controls.slint";
 
-export struct MusicEntry { name: string, folder: bool, selected: bool }
+export struct MusicEntry { name: string, label: string, folder: bool, selected: bool }
 export struct MusicPlace { label: string, path: string }
 
 component PickerButton inherits ActionButton {
@@ -42,6 +43,9 @@ export component MusicPicker inherits Window {
     in-out property <string> account;
     in-out property <string> password;
     in-out property <string> prefix;
+    in-out property <string> port;
+    pure callback port-hint(string, string) -> string;
+    callback port-edited();
     in-out property <bool> remember;
     in-out property <bool> saved;
     in-out property <bool> recent;
@@ -52,7 +56,11 @@ export component MusicPicker inherits Window {
     callback network();
     callback forget();
     out property <bool> remote: root.path.starts-with("smb://") || root.path.starts-with("smb3://")
+        || root.path.starts-with("jellyfin://") || root.path.starts-with("jellyfin+http://")
         || root.path.starts-with("sftp://") || root.path.starts-with("ftp://") || root.path.starts-with("ftps://");
+    private property <string> destination: root.remote ? root.path : root.prefix;
+    out property <bool> jellyfin: root.destination.starts-with("jellyfin://")
+        || root.destination.starts-with("jellyfin+http://");
     private property <bool> login: (root.remote || root.prefix != "") && !root.listed;
     private property <bool> selected-folder: root.listed && root.count == 1 && root.rows[root.current].folder;
     callback invalidate();
@@ -70,6 +78,7 @@ export component MusicPicker inherits Window {
     // Leave the insertion point after the scheme so the user can type the server directly.
     function choose-protocol(prefix: string) {
         root.clear-login();
+        root.port = ""; root.recent = false;
         root.prefix = prefix;
         root.path = prefix;
         address.focus-end();
@@ -142,15 +151,23 @@ export component MusicPicker inherits Window {
                             enabled: !root.busy; clicked => { root.reconnect(); }
                         }
                         PickerButton {
-                            height: Theme.compact-control; caption: @tr("Network"); active: root.remote || root.login;
-                            enabled: !root.busy; clicked => { root.choose-protocol("smb://"); root.network(); }
+                            height: Theme.compact-control; caption: @tr("Network"); enabled: !root.busy;
+                            active: !root.jellyfin && (root.remote || root.login);
+                            clicked => { root.choose-protocol("smb://"); root.network(); }
+                        }
+                        PickerButton {
+                            height: Theme.compact-control; caption: "Jellyfin"; enabled: !root.busy;
+                            active: root.jellyfin;
+                            clicked => { root.choose-protocol("jellyfin://"); root.network(); }
                         }
                     }
                 }
                 pane := FocusScope {
                     Rectangle { background: Theme.recess; border-radius: 5px; }
                     if root.login: NetworkBrowser {
-                        path: root.remote ? root.path : root.prefix; busy: root.busy;
+                        path: root.destination; jellyfin: root.jellyfin; busy: root.busy;
+                        port <=> root.port; port-hint: root.port-hint(root.prefix, root.path);
+                        port-edited => { root.saved = false; root.password = ""; root.port-edited(); }
                         remember <=> root.remember; saved <=> root.saved; recent: root.recent;
                         forget => { root.forget(); }
                         account <=> root.account; password <=> root.password;
@@ -163,7 +180,7 @@ export component MusicPicker inherits Window {
                         for row[index] in root.rows: Rectangle {
                             height: root.row-height;
                             background: row.selected ? Theme.selected : touch.has-hover ? Theme.hover : transparent;
-                            accessible-role: list-item; accessible-label: row.name;
+                            accessible-role: list-item; accessible-label: row.label;
                             accessible-enabled: !root.busy && root.listed;
                             accessible-description: row.selected ? @tr("Selected") : "";
                             accessible-action-default => {
@@ -176,8 +193,8 @@ export component MusicPicker inherits Window {
                                     source: row.folder ? @image-url("assets/folder-open.svg") : @image-url("assets/music-2.svg");
                                     colorize: row.folder || row.selected ? Theme.accent : Theme.muted;
                                 }
-                                Text {
-                                    text: row.name; color: Theme.text; font-size: 13px;
+                                MediaText {
+                                    text: row.label; color: Theme.text; font-size: 13px;
                                     overflow: elide; vertical-alignment: center;
                                 }
                             }
@@ -214,9 +231,9 @@ export component MusicPicker inherits Window {
                     color: root.error != "" ? Theme.error : Theme.muted;
                     text: root.error != "" ? root.error :
                         root.scanning ? @tr("Scanning… {} tracks · {} s", root.found, root.elapsed) :
-                        root.busy ? @tr("Reading folder…") :
-                        root.login ? @tr("Connect to browse folders") :
-                        root.server && root.count == 0 ? @tr("Choose a shared folder") :
+                        root.busy ? (root.jellyfin ? @tr("Loading Jellyfin…") : @tr("Reading folder…")) :
+                        root.login ? (root.jellyfin ? @tr("Connect to browse music") : @tr("Connect to browse folders")) :
+                        root.server && root.count == 0 ? (root.jellyfin ? @tr("Choose a music library") : @tr("Choose a shared folder")) :
                         root.filter != "" && root.count == 0 ? @tr("Select a result or clear the filter") :
                         root.remote && root.selected-folder ? @tr("Double-click to browse · Open to import") :
                         !root.listed || root.count == 0 ? @tr("Open imports this folder and its subfolders") :

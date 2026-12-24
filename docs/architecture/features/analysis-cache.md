@@ -40,11 +40,9 @@ Linux/Windows use independent retained-file cursors and recheck identity before
 publication. Session generations reject stale work. Hashing/SQLite run only on
 workers. Desktop supplies the profile; tests/default sessions have no cache.
 
-Schema 7 merges old metadata and source hints into `media_v2` (50,000 rows).
+Schema 9 adds a nullable lossless flag to the [labels](track-metadata.md) in `media_v2` (50,000 rows).
 Local keys use open file facts. [Network](network-playback.md) keys hash the
-protocol, host, port, path, account and file facts. No password. Reimport
-checks read access and matching facts before reusing labels or a valid full
-report without reading all audio. Same-stamp edits can be missed. Use Analyze
+protocol, host, port, path, account and file facts. Reimport verifies access and facts before reusing reports. Same-stamp edits can be missed. Use Analyze
 to force refresh. Missing, corrupt or evicted reports never restore a badge.
 Local badge restoration can hash missing hints. Queued work handles its own checks.
 

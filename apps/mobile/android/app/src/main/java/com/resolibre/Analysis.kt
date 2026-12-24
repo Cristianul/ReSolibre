@@ -25,7 +25,8 @@ internal data class Report(val start: Long, val end: Long, val bpm: Double?) {
 internal class Analysis(private val context: Context, private val reschedule: () -> Unit) {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
-    private var generation = System.nanoTime()
+    // A Jellyfin-only session may start without ever running a MediaStore scan.
+    @Volatile private var generation = System.nanoTime().also { Native.cancel(it) }
     private var active: Track? = null
     private var interrupted = false
     private val queue = linkedSetOf<Track>()
@@ -114,13 +115,65 @@ internal class Analysis(private val context: Context, private val reschedule: ()
         }
     }
 
-    /** Require a bounded local file and agreement between decoder and provider before clipping. */
+    /**
+     * Use one unlinked, private scratch file so the same decoder can seek without holding an album
+     * in memory. Cancellation drops both descriptors and the partial response.
+     */
+    private fun measureStream(audio: JellyfinAudio, job: Long): String? {
+        audio.api.stream(audio.id, 0, analysis = true).use { response ->
+            val body = checkNotNull(response.body)
+            val size = body.contentLength()
+            if (size !in 1..128L * 1024 * 1024 || context.cacheDir.usableSpace < size + 16777216)
+                return null
+            val file = java.io.File.createTempFile("measure-", ".tmp", context.cacheDir)
+            try {
+                file.outputStream().use { output ->
+                    android.os.ParcelFileDescriptor.open(
+                            file,
+                            android.os.ParcelFileDescriptor.MODE_READ_ONLY,
+                        )
+                        .use { input ->
+                            check(file.delete())
+                            if (!copyAudio(body.byteStream(), output, size, job)) return null
+                            return Native.measure(input.fd, job)
+                        }
+                }
+            } finally {
+                if (file.exists()) file.delete()
+            }
+        }
+    }
+
+    /** Reject short responses and stop at the next block after navigation or cancellation. */
+    private fun copyAudio(
+        input: java.io.InputStream,
+        output: java.io.OutputStream,
+        size: Long,
+        job: Long,
+    ): Boolean {
+        val buffer = ByteArray(65536)
+        var remaining = size
+        while (remaining > 0 && generation == job) {
+            val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+            if (count <= 0) return false
+            output.write(buffer, 0, count)
+            remaining -= count
+        }
+        return remaining == 0L && generation == job
+    }
+
+    /** Require agreement between decoder and source duration before applying clip boundaries. */
     private fun analyze(track: Track, job: Long): Report? {
         if (track.ms !in 1..900000L) return null
-        val uri = ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, track.id)
         val raw =
-            context.contentResolver.openFileDescriptor(uri, "r")?.use { Native.measure(it.fd, job) }
-                ?: return null
+            if (track.source != null) {
+                measureStream(track.source, job)
+            } else {
+                val uri = ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, track.id)
+                context.contentResolver.openFileDescriptor(uri, "r")?.use {
+                    Native.measure(it.fd, job)
+                }
+            } ?: return null
         if (raw == "null") return null
         val values = JSONArray(raw)
         val duration = values.getLong(2)

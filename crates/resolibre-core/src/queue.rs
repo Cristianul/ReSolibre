@@ -3,6 +3,7 @@
 mod order;
 use order::ShuffleOrder;
 pub use order::{Advance, RepeatMode};
+use std::sync::Arc;
 
 pub const MAX_QUEUE_ITEMS: usize = 50_000;
 
@@ -34,6 +35,9 @@ pub struct Queue<T> {
     shuffle: bool,
     repeat: RepeatMode,
     order: ShuffleOrder,
+    playback: Option<Arc<[usize]>>,
+    ranks: Vec<usize>,
+    playback_revision: u64,
 }
 
 impl<T> Default for Queue<T> {
@@ -53,7 +57,43 @@ impl<T> Queue<T> {
             shuffle: false,
             repeat: RepeatMode::Off,
             order: ShuffleOrder::new(seed),
+            playback: None,
+            ranks: Vec::new(),
+            playback_revision: 0,
         }
+    }
+
+    /// Install a complete traversal of manual indices without moving sources or selection.
+    /// Invalid permutations leave the previous order intact. Edits invalidate the mapping.
+    pub fn set_playback_order(&mut self, order: Option<Arc<[usize]>>) -> bool {
+        match (&self.playback, &order) {
+            (None, None) => return true,
+            (Some(old), Some(new)) if Arc::ptr_eq(old, new) => return true,
+            _ => {}
+        }
+
+        let mut ranks = Vec::new();
+        if let Some(indices) = &order {
+            if indices.len() != self.entries.len() {
+                return false;
+            }
+            ranks.resize(indices.len(), usize::MAX);
+            for (position, &index) in indices.iter().enumerate() {
+                if index >= ranks.len() || ranks[index] != usize::MAX {
+                    return false;
+                }
+                ranks[index] = position;
+            }
+        }
+        self.ranks = ranks;
+        self.playback = order;
+        self.playback_revision = self.playback_revision.wrapping_add(1);
+        true
+    }
+
+    /// Invalidate cached successors even when only the presentation keys changed.
+    pub fn playback_revision(&self) -> u64 {
+        self.playback_revision
     }
 
     /// Adds a whole bounded batch or rejects it without changing the queue.
@@ -64,6 +104,9 @@ impl<T> Queue<T> {
         let Some(next_id) = self.next_id.checked_add(sources.len() as u64) else {
             return false;
         };
+        if !sources.is_empty() {
+            self.set_playback_order(None);
+        }
         for source in sources {
             self.entries.push(QueueEntry {
                 id: self.next_id,
@@ -80,18 +123,26 @@ impl<T> Queue<T> {
 
     /// Replaces a bounded batch atomically, preserving modes and never reusing occurrence IDs.
     pub fn replace(&mut self, sources: Vec<T>) -> bool {
-        if sources.is_empty()
+        self.replace_selection(sources, Some(0))
+    }
+
+    /// Restore a complete queue, including an empty Library or one with no current track.
+    pub fn replace_selection(&mut self, sources: Vec<T>, current: Option<usize>) -> bool {
+        if current.is_some_and(|index| index >= sources.len())
             || sources.len() > MAX_QUEUE_ITEMS
             || self.next_id.checked_add(sources.len() as u64).is_none()
         {
             return false;
         }
 
+        self.set_playback_order(None);
         self.entries.clear();
         self.current = None;
         self.order.clear();
         self.append(sources);
-        self.select(0);
+        if let Some(index) = current {
+            self.select(index);
+        }
         true
     }
 
@@ -145,19 +196,20 @@ impl<T> Queue<T> {
     pub fn remove_many(&mut self, ids: &std::collections::HashSet<u64>) -> bool {
         let before = self.entries.len();
         let removed_current = self.current_id().is_some_and(|id| ids.contains(&id));
-        let position = self.current.map(|index| {
-            self.entries[..index]
-                .iter()
-                .filter(|entry| !ids.contains(&entry.id))
-                .count()
+        let selected = self.current.and_then(|index| {
+            let position = self.playback_position(index);
+            let candidates = (position..before).chain((0..position).rev());
+            candidates
+                .map(|rank| self.entries[self.manual_index(rank)].id)
+                .find(|id| !ids.contains(id))
         });
+
         self.entries.retain(|entry| !ids.contains(&entry.id));
         if self.entries.len() == before {
             return false;
         }
-        self.current = position
-            .zip(self.entries.len().checked_sub(1))
-            .map(|(index, last)| index.min(last));
+        self.set_playback_order(None);
+        self.current = selected.and_then(|id| self.index_of(id));
         self.order.remove(ids);
         if self.shuffle && removed_current {
             self.reset_order();
@@ -179,6 +231,7 @@ impl<T> Queue<T> {
             return false;
         };
         let selected = self.current_id();
+        self.set_playback_order(None);
         self.entries.swap(index, neighbour);
         self.current = selected.and_then(|id| self.index_of(id));
         true
@@ -203,6 +256,7 @@ impl<T> Queue<T> {
             return false;
         }
         let current = self.current_id();
+        self.set_playback_order(None);
         let entry = self.entries.remove(source);
         self.entries.insert(insertion, entry);
         self.current = current.and_then(|id| self.index_of(id));
@@ -253,6 +307,23 @@ impl<T> Queue<T> {
         self.ordered_target(reason).is_some()
     }
 
+    /// Predict natural completion without advancing shuffle history or cloning media paths.
+    pub fn next_on_end(&self) -> Option<usize> {
+        if self.repeat == RepeatMode::One {
+            return self.current;
+        }
+        if !self.shuffle {
+            return self.ordered_target(Advance::Ended);
+        }
+        let mut order = self.order.clone();
+        let id = order.next(
+            &self.ids(),
+            self.current_id(),
+            self.repeat == RepeatMode::All,
+        )?;
+        self.index_of(id)
+    }
+
     /// Selects the next policy target; natural EOF alone honors Repeat One.
     pub fn advance(&mut self, reason: Advance) -> Option<usize> {
         if reason == Advance::Ended && self.repeat == RepeatMode::One {
@@ -276,12 +347,30 @@ impl<T> Queue<T> {
         Some(target)
     }
 
-    /// Resolves ordered navigation and Repeat All wrapping, including a one-item queue.
+    /// Resolve a source index to its rank in the active Library order.
+    fn playback_position(&self, index: usize) -> usize {
+        self.ranks.get(index).copied().unwrap_or(index)
+    }
+
+    /// Resolve a playback rank to the original queue entry.
+    fn manual_index(&self, position: usize) -> usize {
+        self.playback
+            .as_ref()
+            .map_or(position, |indices| indices[position])
+    }
+
+    /// Return the manual index corresponding to the next ordered row.
     fn ordered_target(&self, reason: Advance) -> Option<usize> {
+        let position = self.ordered_position(reason)?;
+        Some(self.manual_index(position))
+    }
+
+    /// Resolve navigation and Repeat All wrapping in playback order.
+    fn ordered_position(&self, reason: Advance) -> Option<usize> {
         if self.entries.is_empty() {
             return None;
         }
-        let Some(index) = self.current else {
+        let Some(index) = self.current.map(|i| self.playback_position(i)) else {
             return if reason == Advance::Previous {
                 None
             } else {
@@ -320,6 +409,49 @@ impl<T> Queue<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// All traversal consumers use the same ranks, while shuffle owns its history.
+    #[test]
+    fn library_order_controls_navigation_and_predictions() {
+        let mut queue = Queue::default();
+        queue.append(vec!["z", "a", "m", "m"]);
+        assert!(queue.set_playback_order(Some(Arc::from([1, 2, 3, 0]))));
+        assert_eq!(queue.next_on_end(), Some(1));
+        assert_eq!(queue.advance(Advance::Next), Some(1));
+        assert!(!queue.can_advance(Advance::Previous));
+        assert_eq!(queue.advance(Advance::Ended), Some(2));
+        queue.set_repeat(RepeatMode::One);
+        assert_eq!(queue.next_on_end(), Some(2));
+        assert_eq!(queue.advance(Advance::Next), Some(3));
+        assert_eq!(queue.advance(Advance::Next), Some(0));
+        assert!(!queue.can_advance(Advance::Next));
+        queue.set_repeat(RepeatMode::All);
+        assert_eq!(queue.advance(Advance::Ended), Some(1));
+        assert_eq!(queue.advance(Advance::Previous), Some(0));
+        queue.set_shuffle(true);
+        let predicted = queue.next_on_end();
+        assert_eq!(queue.advance(Advance::Next), predicted);
+        assert_eq!(queue.advance(Advance::Previous), Some(0));
+        queue.set_shuffle(false);
+        queue.set_playback_order(None);
+        assert_eq!(queue.advance(Advance::Previous), Some(3));
+    }
+
+    /// Invalid permutations and stale ranks cannot redirect selection after edits.
+    #[test]
+    fn playback_order_validates_indices_and_preserves_surviving_successor() {
+        let mut queue = Queue::default();
+        queue.replace(vec!["z", "a", "m"]);
+        queue.select(2);
+        assert!(queue.set_playback_order(Some(Arc::from([1, 2, 0]))));
+        for invalid in [vec![0], vec![1, 1, 0], vec![0, 1, 3]] {
+            assert!(!queue.set_playback_order(Some(invalid.into())));
+            assert_eq!(queue.next_on_end(), Some(0));
+        }
+        assert!(queue.remove(queue.current_id().unwrap()));
+        assert_eq!(queue.current(), Some(0));
+        assert_eq!(queue.next_on_end(), Some(1));
+    }
 
     /// Repeated sources retain distinct identities and navigation never wraps.
     #[test]
@@ -423,6 +555,12 @@ mod tests {
         assert!(queue.current_id().unwrap() > old_id);
         assert_eq!(queue.index_of(old_id), None);
         assert!(queue.advance(Advance::Next).is_some());
+        assert!(!queue.replace_selection(vec![6], Some(1)));
+        assert_eq!(queue.entries().len(), 2);
+        assert!(queue.replace_selection(vec![7], None));
+        assert_eq!(queue.current(), None);
+        assert!(queue.replace_selection(vec![], None));
+        assert!(queue.entries().is_empty());
     }
 
     /// Removing the last selected row falls back to its predecessor; earlier edits keep identity.
@@ -438,6 +576,25 @@ mod tests {
         assert_eq!(queue.current_id(), Some(ids[0]));
         assert!(queue.remove(ids[1]));
         assert_eq!(queue.current(), Some(0));
+    }
+
+    /// Repeated predictions never consume a shuffle item, including at a repeat boundary.
+    #[test]
+    fn end_prediction_matches_playback() {
+        for shuffle in [false, true] {
+            for repeat in [RepeatMode::Off, RepeatMode::One, RepeatMode::All] {
+                let mut queue = Queue::with_seed(73);
+                queue.append(vec![1, 2, 3]);
+                queue.select(1);
+                queue.set_shuffle(shuffle);
+                queue.set_repeat(repeat);
+                for _ in 0..8 {
+                    let predicted = queue.next_on_end();
+                    assert_eq!(queue.next_on_end(), predicted);
+                    assert_eq!(queue.advance(Advance::Ended), predicted);
+                }
+            }
+        }
     }
 }
 

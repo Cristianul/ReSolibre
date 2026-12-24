@@ -38,11 +38,49 @@ fn origin(address: &str) -> Option<&str> {
     Some(&address[..address.len() - location.len() + host.len()])
 }
 
+/// Only early Jellyfin builds persisted an implicit port. Keep their original destination.
+pub(crate) fn legacy_jellyfin_address(address: &str) -> Option<String> {
+    let (scheme, location) = address.split_once("://")?;
+    let port = match scheme {
+        "jellyfin" => 8920,
+        "jellyfin+http" => 8096,
+        _ => return None,
+    };
+    let (host, path) = location.split_once('/')?;
+    if host.contains(':') {
+        return None;
+    }
+    Some(format!("{scheme}://{host}:{port}/{path}"))
+}
+
 impl Recent {
+    /// Require a fresh login for legacy vault entries scoped without a port.
+    /// Keep the original record available to Forget until a new connection succeeds.
+    pub fn load_for_picker(profile: &Path) -> Result<Option<Self>, &'static str> {
+        let mut recent = Self::load(profile)?;
+        if let Some(login) = &mut recent
+            && let Some(address) = legacy_jellyfin_address(&login.address)
+        {
+            login.address = address;
+            login.saved = false;
+        }
+        // Old folder logins need explicit confirmation before switching to account-wide browsing.
+        if let Some(login) = &mut recent
+            && resolibre_audio::network::is_jellyfin(&login.address)
+            && !resolibre_audio::network::is_server_root(&login.address)
+        {
+            login.address = format!("{}/", origin(&login.address).ok_or(INVALID)?);
+            login.saved = false;
+        }
+        Ok(recent)
+    }
+
     /// Compare complete directory components, including transport, host, port and share.
     pub(super) fn covers(&self, path: &Path) -> bool {
-        let server = self.address.starts_with("smb") && self.address.matches('/').count() == 3;
-        !server
+        let server = resolibre_audio::network::is_server_root(&self.address);
+        // Jellyfin authenticates the account at the origin. Resume separately checks
+        // membership in its current music views before binding any track.
+        (!server || resolibre_audio::network::is_jellyfin(&self.address))
             && path
                 .to_str()
                 .is_some_and(|track| track.starts_with(&self.address))
@@ -56,7 +94,11 @@ impl Recent {
         {
             return Some(recent);
         }
-        let (parent, _) = track.rsplit_once('/')?;
+        let parent = if resolibre_audio::network::is_jellyfin(track) {
+            origin(track)?
+        } else {
+            track.rsplit_once('/')?.0
+        };
         Some(Self {
             address: format!("{parent}/"),
             account: String::new(),
@@ -118,7 +160,7 @@ impl Recent {
 }
 
 impl Login {
-    /// Read a password only for an unchanged login on Connect or a scoped playback retry.
+    /// Read a password only for an unchanged login in this profile.
     pub fn connect(&mut self, profile: Option<&Path>) -> Result<Directory, &'static str> {
         if self.saved {
             let profile = profile.ok_or(UNAVAILABLE)?;

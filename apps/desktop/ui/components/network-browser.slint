@@ -6,6 +6,9 @@ import { ActionButton } from "controls.slint";
 export component NetworkBrowser inherits Rectangle {
     in property <string> path;
     in property <bool> busy;
+    in property <string> port-hint;
+    in-out property <string> port;
+    callback port-edited();
     in-out property <string> account;
     in-out property <string> password;
     in-out property <bool> saved;
@@ -15,15 +18,17 @@ export component NetworkBrowser inherits Rectangle {
     callback protocol(string);
     callback browse();
     callback cancel();
+    private property <bool> plain: root.path.starts-with("jellyfin+http://");
+    in property <bool> jellyfin;
     private property <bool> sftp: root.path.starts-with("sftp://");
     private property <bool> anonymous: root.path.starts-with("ftp://");
     private property <bool> encrypted: root.path.starts-with("smb3://");
-    private property <bool> required: root.encrypted || root.sftp;
+    private property <bool> required: root.encrypted || root.sftp || root.jellyfin;
     background: Theme.recess; border-radius: 5px;
     VerticalLayout {
         padding: 8px; spacing: 4px; alignment: center;
-        Text { height: 18px; text: @tr("Network location"); color: Theme.text; font-size: 13px; font-weight: 600; }
-        HorizontalLayout {
+        Text { height: 18px; text: root.jellyfin ? @tr("Jellyfin server") : @tr("Network location"); color: Theme.text; font-size: 13px; font-weight: 600; }
+        if !root.jellyfin: HorizontalLayout {
             height: Theme.compact-control; spacing: 4px;
             for scheme in ["SMB", "SFTP", "SMB3", "FTP", "FTPS"]: ActionButton {
                 compact: true; show-icon: false; label: scheme; caption: scheme;
@@ -32,7 +37,31 @@ export component NetworkBrowser inherits Rectangle {
                 clicked => { root.protocol(scheme.to-lowercase() + "://"); }
             }
         }
-        Text {
+        if root.jellyfin: HorizontalLayout {
+            height: Theme.compact-control; spacing: 4px;
+            ActionButton {
+                compact: true; show-icon: false; label: "HTTPS"; caption: "HTTPS";
+                active: !root.plain; enabled: !root.busy;
+                clicked => { root.protocol("jellyfin://"); }
+            }
+            ActionButton {
+                compact: true; show-icon: false; label: "HTTP"; caption: "HTTP";
+                active: root.plain; enabled: !root.busy;
+                clicked => { root.protocol("jellyfin+http://"); }
+            }
+            Text {
+                text: @tr("Port"); color: Theme.muted; font-size: 12px;
+                vertical-alignment: center;
+            }
+            TextField {
+                width: 76px; label: @tr("Jellyfin port"); placeholder: root.port-hint;
+                text <=> root.port; enabled: !root.busy;
+                edited(value) => { root.port-edited(); }
+                accepted => { if !root.busy { root.browse(); } }
+                dismissed => { root.cancel(); }
+            }
+        }
+        if !root.jellyfin: Text {
             height: 18px; color: Theme.muted; font-size: 12px; overflow: elide;
             text: root.path.starts-with("smb") ? @tr("Enter a server IP or server/share above") : @tr("Enter a server or server:port/folder above");
         }
@@ -80,8 +109,9 @@ export component NetworkBrowser inherits Rectangle {
             }
         }
         Text {
-            height: 22px; color: Theme.muted; font-size: 11px; wrap: word-wrap;
-            text: root.sftp ? @tr("Requires a verified SSH host in ~/.ssh/known_hosts.") :
+            height: 22px; color: root.plain ? Theme.error : Theme.muted; font-size: 11px; wrap: word-wrap;
+            text: root.plain ? @tr("LAN only · HTTP sends your password and session unencrypted.") :
+                root.jellyfin ? @tr("Enter server or server:port above · verified HTTPS") : root.sftp ? @tr("Requires a verified SSH host in ~/.ssh/known_hosts.") :
                 root.anonymous ? @tr("Anonymous FTP · unencrypted") :
                 root.encrypted ? @tr("Encrypted SMB3 · account required") :
                 root.path.starts-with("ftps://") ? @tr("Explicit TLS · default port 21") :

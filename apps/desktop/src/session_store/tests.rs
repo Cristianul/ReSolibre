@@ -24,6 +24,7 @@ fn sample() -> StoredSession {
     let path = PathBuf::from("/missing/音楽.flac");
     StoredSession {
         audio: SavedSession {
+            label_keys: Default::default(),
             paths: vec![
                 path.clone(),
                 PathBuf::from(std::ffi::OsString::from_vec(b"/missing/\xff.mp3".to_vec())),
@@ -241,6 +242,7 @@ fn restart_latest_settings_and_profile_isolation() {
             ..sample().audio
         },
         interface: InterfaceState {
+            library_order: crate::LibraryOrder::TitleDescending,
             spectrum: true,
             equalizer_visible: false,
             library_visible: false,
@@ -389,4 +391,91 @@ fn network_library_is_data_only() {
         Arc::make_mut(&mut saved.audio.paths)[0] = address.into();
         assert!(format::encode(&saved).is_err());
     }
+}
+
+/// Old queue entries keep their original destination without making a network request.
+#[test]
+fn jellyfin_restore_preserves_legacy_ports() {
+    let mut stored = sample();
+    let path =
+        "Music [11111111111111111111111111111111]/Track [22222222222222222222222222222222].wav";
+    Arc::make_mut(&mut stored.audio.paths)[0] = format!("jellyfin://nas/{path}").into();
+    let restored = format::decode(&format::encode(&stored).unwrap()).unwrap();
+    assert_eq!(
+        restored.audio.paths[0],
+        PathBuf::from(format!("jellyfin://nas:8920/{path}"))
+    );
+    assert_eq!(
+        format::decode(&format::encode(&restored).unwrap()).unwrap(),
+        restored
+    );
+}
+
+/// Scope hints survive restart only for network occurrences, never authorize local lookups.
+#[test]
+fn offline_metadata_keys_are_bounded_and_aligned() {
+    let mut saved = sample();
+    Arc::make_mut(&mut saved.audio.paths)[1] = "smb://nas/share/song.flac".into();
+    saved.audio.label_keys = vec![[0; 32], [8; 32], [0; 32]].into();
+    let mut bytes = format::encode(&saved).unwrap();
+    assert_eq!(format::decode(&bytes).unwrap(), saved);
+    *bytes.last_mut().unwrap() = 1;
+    assert!(format::decode(&bytes).is_err());
+    bytes.pop();
+    assert!(format::decode(&bytes).is_err());
+    saved.audio.label_keys = vec![[0; 32]].into();
+    assert!(format::encode(&saved).is_err());
+}
+
+/// Only sorted views use V7. Older files keep queue order and every version preserves source identity.
+#[test]
+fn library_order_roundtrips_with_and_without_network_keys() {
+    use crate::LibraryOrder;
+
+    let mut stored = sample();
+    for scoped in [false, true] {
+        if scoped {
+            Arc::make_mut(&mut stored.audio.paths)[1] = "smb://nas/share/song.flac".into();
+            stored.audio.label_keys = vec![[0; 32], [8; 32], [0; 32]].into();
+        }
+        for order in [
+            LibraryOrder::Queue,
+            LibraryOrder::ArtistAscending,
+            LibraryOrder::ArtistDescending,
+            LibraryOrder::TitleAscending,
+            LibraryOrder::TitleDescending,
+        ] {
+            stored.interface.library_order = order;
+            let bytes = format::encode(&stored).unwrap();
+            let version = if order != LibraryOrder::Queue {
+                b'7'
+            } else if scoped {
+                b'6'
+            } else {
+                b'5'
+            };
+            assert_eq!(bytes[HEADER_BYTES - 2], version);
+            assert_eq!(format::decode(&bytes).unwrap(), stored);
+        }
+    }
+}
+
+/// A missing or malformed sort setting must never shift label keys or trigger a partial restore.
+#[test]
+fn sorted_session_rejects_bad_codes_flags_and_lengths() {
+    let mut saved = sample();
+    saved.interface.library_order = crate::LibraryOrder::ArtistAscending;
+    let bytes = format::encode(&saved).unwrap();
+    let end = bytes.len();
+    for (offset, value) in [(2, 0), (2, 5), (2, 255), (1, 1), (1, 2)] {
+        let mut invalid = bytes.clone();
+        invalid[end - offset] = value;
+        assert!(format::decode(&invalid).is_err());
+    }
+    for length in 0..end {
+        assert!(format::decode(&bytes[..length]).is_err());
+    }
+    let mut extra = bytes;
+    extra.push(0);
+    assert!(format::decode(&extra).is_err());
 }

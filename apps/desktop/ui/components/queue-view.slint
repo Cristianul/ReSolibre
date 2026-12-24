@@ -12,6 +12,9 @@ export component QueueView inherits FocusScope {
     in property <[TrackRow]> tracks;
     in property <[AnalysisRow]> analysis-states;
     pure callback analysis-state([AnalysisRow], string) -> int;
+    in property <bool> external;
+    in property <bool> reorder-enabled: true;
+    callback add-to-playlist();
     callback analyze(string);
     callback view-analysis(string);
     in property <int> current: -1;
@@ -78,7 +81,7 @@ export component QueueView inherits FocusScope {
     }
     // A drop describes a stable neighbour identity, not an index that may become stale.
     function finish-drag() {
-        if root.dragging && root.insertion >= 0 && root.tracks.length > 0 {
+        if root.reorder-enabled && root.dragging && root.insertion >= 0 && root.tracks.length > 0 {
             if touch.mouse-x >= 0px && touch.mouse-x <= touch.width && touch.mouse-y >= 0px && touch.mouse-y <= root.height {
                 let target = min(root.insertion, root.tracks.length - 1);
                 root.reorder(root.pressed-id, root.tracks[target].id, root.insertion == root.tracks.length);
@@ -185,7 +188,7 @@ export component QueueView inherits FocusScope {
                 || root.analysis-at(self.mouse-x, self.mouse-y) != root.pressed-analysis) {
                 root.pressed-analysis = "";
             }
-            if root.pressed-id != "" && abs(self.mouse-y - root.press-y) > 6px {
+            if root.reorder-enabled && root.pressed-id != "" && abs(self.mouse-y - root.press-y) > 6px {
                 root.dragging = true; root.click-id = ""; root.suppress-double = true;
             }
             if root.dragging { root.insertion = clamp(round((self.mouse-y - root.scroll) / Theme.queue-row-height), 0, root.tracks.length); }
@@ -212,13 +215,19 @@ export component QueueView inherits FocusScope {
         Rectangle {
             x: clamp(root.menu-x, 0px, max(0px, root.width - self.width));
             y: clamp(root.menu-y, 0px, max(0px, root.height - self.height));
-            width: 160px; height: 80px;
+            width: 160px; height: root.external ? 80px : 116px;
             background: Theme.inset; border-radius: 5px; border-width: 1px; border-color: Theme.edge;
             ActionButton {
                 x: 6px; y: 6px; width: parent.width - 12px; height: 32px;
                 compact: true; quiet: true; align-left: true;
                 icon: @image-url("../assets/analysis.svg"); caption: root.selected-ids.length > 1 ? @tr("Analyze selected") : @tr("Analyze");
                 label: root.selected-ids.length > 1 ? @tr("Analyze selected") : @tr("Analyze track"); clicked => { root.analyze-menu-entry(); }
+            }
+            if !root.external: ActionButton {
+                x: 6px; y: 78px; width: parent.width - 12px; height: 32px;
+                compact: true; quiet: true; align-left: true; show-icon: false;
+                caption: @tr("Add to playlist"); label: self.caption;
+                clicked => { root.cancel(); root.add-to-playlist(); }
             }
             ActionButton {
                 x: 6px; y: 42px; width: parent.width - 12px; height: 32px;

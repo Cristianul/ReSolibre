@@ -4,6 +4,8 @@ mod catalog;
 mod discovery;
 mod endpoint;
 pub use discovery::Suggestion;
+mod service;
+pub use service::{Browse, ServicePage, ServiceRow, service_label};
 mod trust;
 mod wire;
 pub use catalog::{Format, PAGE, RGB, Row, SIDE, artwork, label, pixels};
@@ -45,11 +47,14 @@ pub struct State {
     pub mix: bool,
     pub first: u32,
     pub total: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<ServicePage>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
+    Service { page: u64, intent: Browse },
     Play(bool),
     Next,
     Stop,
@@ -90,6 +95,7 @@ impl State {
     fn valid(&self) -> bool {
         self.volume <= 100
             && self.valid_media()
+            && self.service.as_ref().is_none_or(ServicePage::valid)
             && self.total <= 50000
             && self.duration <= i32::MAX as u32
             && self.position <= i32::MAX as u32
@@ -99,6 +105,10 @@ impl State {
     /// Validate commands against the active queue and current stream.
     pub fn accepts(&self, a: &Action) -> bool {
         match a {
+            Action::Service { page, intent } => self
+                .service
+                .as_ref()
+                .is_some_and(|s| s.accepts(*page, intent)),
             Action::Volume(n) => *n <= 100,
             Action::Seek(n) => self.duration > 0 && *n <= self.duration,
             Action::Select(i) => *i < self.total,
@@ -223,6 +233,13 @@ impl Link {
     fn confirmed(&self) -> bool {
         self.0.lock().is_ok_and(|s| s.confirmed)
     }
+    /// Require both completed pairing and a validated state on the current channel.
+    pub fn has_authenticated_peer(&self) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|s| s.connected && !s.stopped && s.peer.is_some())
+    }
+
     /// Display only a bounded peer hint.
     pub fn device(&self) -> String {
         self.0.lock().map(|s| s.device.clone()).unwrap_or_default()

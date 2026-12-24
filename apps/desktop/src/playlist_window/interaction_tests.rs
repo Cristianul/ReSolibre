@@ -432,7 +432,7 @@ fn compact_footer_keeps_the_queue_above_a_single_row() {
         ] {
             window.set_analysis_pending(pending);
             let mut right = 0.;
-            for action in ["Open files", "Toggle library search", label] {
+            for action in ["Open files", "Toggle library search", "Sort library", label] {
                 let button = ElementHandle::find_by_accessible_label(&window, action)
                     .next()
                     .unwrap();
@@ -450,4 +450,204 @@ fn compact_footer_keeps_the_queue_above_a_single_row() {
         click(&window, "Toggle library search");
         assert_eq!(readout.size().height, height);
     }
+}
+
+/// Both entry points send the selected occurrence only for an add request.
+#[test]
+fn named_playlist_menu_routes_right_clicked_occurrence() {
+    use crate::{NamedPlaylist, PlaylistAction};
+    i_slint_backend_testing::init_no_event_loop();
+    let window = window();
+    window.set_playlists(ModelRc::new(VecModel::from(vec![
+        NamedPlaylist {
+            name: "Evening".into(),
+            position: 0,
+            locked: false,
+            membership: crate::PlaylistMembership::Absent,
+        },
+        NamedPlaylist {
+            name: "Morning".into(),
+            position: 0,
+            locked: false,
+            membership: crate::PlaylistMembership::Complete,
+        },
+        NamedPlaylist {
+            name: "Protected".into(),
+            locked: true,
+            membership: crate::PlaylistMembership::Complete,
+            ..Default::default()
+        },
+    ])));
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let recorded = actions.clone();
+    window.on_playlist_request(move |action, name, ids| {
+        recorded.borrow_mut().push((action, name, ids.row_data(0)));
+    });
+    let position = row_point(&window, 2);
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+            position,
+            button: slint::platform::PointerEventButton::Right,
+        });
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+            position,
+            button: slint::platform::PointerEventButton::Right,
+        });
+    click(&window, "Add to playlist");
+    assert_eq!(
+        actions.borrow().last(),
+        Some(&(
+            PlaylistAction::Refresh,
+            "".into(),
+            Some("9007199254740994".into())
+        ))
+    );
+    let locked = ElementHandle::find_by_accessible_label(&window, "✓   Protected (locked)")
+        .next()
+        .unwrap();
+    assert_eq!(locked.accessible_enabled(), Some(false));
+    locked.invoke_accessible_default_action();
+    assert_eq!(actions.borrow().len(), 1);
+    click(&window, "✓   Morning");
+    click(&window, "Cancel");
+    assert_eq!(actions.borrow().len(), 1);
+    click(&window, "✓   Morning");
+    click(&window, "Remove");
+    assert_eq!(
+        actions.borrow().last(),
+        Some(&(
+            PlaylistAction::Remove,
+            "Morning".into(),
+            Some("9007199254740994".into())
+        ))
+    );
+    click(&window, "Close");
+    let button = ElementHandle::find_by_accessible_label(&window, "Playlists")
+        .next()
+        .unwrap();
+    let top = button.absolute_position();
+    let point = slint::LogicalPosition::new(top.x + 36., top.y + button.size().height / 2.);
+    pointer_click(&window, point);
+    assert!(
+        ElementHandle::find_by_accessible_label(&window, "Apply")
+            .next()
+            .is_some()
+    );
+    mock_elapsed_time(Duration::from_millis(500));
+    pointer_click(&window, point);
+    assert!(
+        ElementHandle::find_by_accessible_label(&window, "Apply")
+            .next()
+            .is_none()
+    );
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+            position,
+            button: slint::platform::PointerEventButton::Right,
+        });
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+            position,
+            button: slint::platform::PointerEventButton::Right,
+        });
+    click(&window, "Add to playlist");
+    click(&window, "☐   Evening");
+    assert_eq!(
+        actions.borrow().last(),
+        Some(&(
+            PlaylistAction::Append,
+            "Evening".into(),
+            Some("9007199254740994".into())
+        ))
+    );
+    click(&window, "Close");
+    click(&window, "Playlists");
+    click(&window, "☐   Evening");
+    assert_eq!(
+        actions.borrow().last(),
+        Some(&(PlaylistAction::Toggle, "Evening".into(), None))
+    );
+}
+
+/// Context actions never check a row and deletion requires a second, explicit click.
+#[test]
+fn playlist_context_menu_protects_locked_rows() {
+    use crate::{NamedPlaylist, PlaylistAction};
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    i_slint_backend_testing::init_no_event_loop();
+    let window = window();
+    window.set_playlists(ModelRc::new(VecModel::from(vec![
+        NamedPlaylist {
+            name: "Mix".into(),
+            ..Default::default()
+        },
+        NamedPlaylist {
+            name: "Keep".into(),
+            locked: true,
+            ..Default::default()
+        },
+    ])));
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let recorded = actions.clone();
+    window.on_playlist_request(move |action, name, _| {
+        recorded.borrow_mut().push((action, name));
+    });
+    let element = |label: &str| {
+        ElementHandle::find_by_accessible_label(&window, label)
+            .next()
+            .unwrap()
+    };
+    let context = |label: &str| {
+        let row = element(label);
+        let origin = row.absolute_position();
+        let position =
+            slint::LogicalPosition::new(origin.x + 30., origin.y + row.size().height / 2.);
+        let button = PointerEventButton::Right;
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+    };
+    click(&window, "Playlists");
+    context("☐   Keep (locked)");
+    let delete = element("Delete");
+    assert_eq!(delete.accessible_enabled(), Some(false));
+    delete.invoke_accessible_default_action();
+    assert_eq!(actions.borrow().len(), 1);
+    click(&window, "Unlock");
+    assert_eq!(
+        actions.borrow().last(),
+        Some(&(PlaylistAction::Unlock, "Keep".into()))
+    );
+
+    context("☐   Mix");
+    click(&window, "Lock");
+    assert_eq!(
+        actions.borrow().last(),
+        Some(&(PlaylistAction::Lock, "Mix".into()))
+    );
+    context("☐   Mix");
+    click(&window, "Delete");
+    click(&window, "Cancel");
+    assert_eq!(actions.borrow().len(), 3);
+    context("☐   Mix");
+    click(&window, "Delete");
+    click(&window, "Confirm delete playlist");
+    assert_eq!(
+        actions.borrow().last(),
+        Some(&(PlaylistAction::Delete, "Mix".into()))
+    );
+    click(&window, "☐   Keep (locked)");
+    assert_eq!(
+        actions.borrow().last(),
+        Some(&(PlaylistAction::Toggle, "Keep".into()))
+    );
 }

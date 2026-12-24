@@ -82,7 +82,7 @@ fn collect(directory: &Path, kind: &str, files: &mut Vec<File>) -> Result<(), &'
         let entry = entry.map_err(|_| INVALID)?;
         let name = entry.file_name();
         let name = name.to_str().ok_or(INVALID)?;
-        if kind == "root" && matches!(name, "analysis" | "eq-presets") {
+        if kind == "root" && matches!(name, "analysis" | "eq-presets" | "Playlists") {
             continue;
         }
         let metadata = entry.path().symlink_metadata().map_err(|_| INVALID)?;
@@ -96,6 +96,7 @@ fn collect(directory: &Path, kind: &str, files: &mut Vec<File>) -> Result<(), &'
             "root" => matches!(
                 name,
                 "session-v1.bin"
+                    | "playlist-folder.txt"
                     | "equalizer-v1.txt"
                     | crate::picker::music::history::FILE
                     | crate::devices::vault::FILE

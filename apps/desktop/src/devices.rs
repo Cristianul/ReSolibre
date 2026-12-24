@@ -58,6 +58,14 @@ impl Hub {
         }
     }
 
+    /// Only confirmed peers with a valid state can initiate a saved catalog login.
+    pub fn authenticated_session(&self) -> Option<u64> {
+        self.endpoint
+            .link
+            .has_authenticated_peer()
+            .then_some(self.endpoint.session)
+    }
+
     /// Prevent late approvals and let an in-flight revocation finish before shutdown.
     pub fn closing(&self) -> bool {
         self.endpoint.closing()
@@ -278,7 +286,13 @@ impl Hub {
     }
 
     /// Pump both directions independently of popup visibility or selected playback destination.
-    pub fn tick(&mut self, w: &PlayerWindow, s: &Snapshot) -> Option<Command> {
+    pub fn tick(
+        &mut self,
+        w: &PlayerWindow,
+        s: &Snapshot,
+        picker: Option<&crate::picker::music::Explorer>,
+        background: Option<&mut crate::picker::music::Browser>,
+    ) -> Option<Command> {
         if self.next > Instant::now() && self.requested.is_none() {
             return None;
         }
@@ -305,7 +319,20 @@ impl Hub {
         let link = &self.endpoint.link;
         let mut state = projection::state(s, self.revision, offset, self.image.clone());
         state.catalog = catalog;
-        routing::command(s, link.update(state)?)
+        state.service = picker
+            .and_then(|p| p.service_page())
+            .or_else(|| background.as_ref()?.remote_page());
+        match link.update(state)? {
+            Action::Service { page, intent } => {
+                if let Some(browser) = background.filter(|browser| browser.active()) {
+                    browser.browse(page, intent);
+                } else {
+                    picker?.browse(page, intent);
+                }
+                None
+            }
+            action => routing::command(s, action),
+        }
     }
 }
 

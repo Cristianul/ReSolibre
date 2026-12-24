@@ -40,8 +40,13 @@ results never change playback bounds.
 MIX waits for the current track's final TRIM bounds before planning an overlap;
 the current audio continues during that wait.
 Imported [network audio](network-playback.md) uses the current analysis copy
-with a 15-second decode deadline. Missing or mismatched file facts or stream
-leave original bounds. Remote seek uses the playing stream identity.
+with a 15-second decode deadline. Separate transfers require matching file facts
+and audio stream. Jellyfin can instead measure the complete playback buffer
+even without a strong ETag. Results belong to the same open stream and selection.
+Previews only measure a complete playback buffer. The worker copies up to 48 MiB
+into a private temporary file, with an independent read cursor. After 4 s without
+the next block or 120 s total waiting, previews keep original bounds and Jellyfin
+imports fall back to independent analysis. Remote seeks retain stream identity.
 Audio heard before measurement completes uses the original bounds and bypassed
 fade filters; a very short opening may finish before its fade is available.
 
@@ -103,6 +108,7 @@ seek-bar correction and pause intent.
 The closed test protocol also checks processing completed, rejects malformed settings
 and preserves original bytes. Session tests cover live pending analysis and pause
 intent; the eight existing PCM captures retain fade/seek and encoded-input coverage.
+`tools/check_jellyfin.py` checks buffered previews, imports and seek clamping.
 Full process RSS acceptance, physical listening, hostile-codec fuzzing and device timing remain
 outside these digital fixtures. Native decoder/kernel teardown may still block.
 

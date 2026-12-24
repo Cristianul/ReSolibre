@@ -6,6 +6,24 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 /// Keeps the last displayed image during a new probe, replacing it only with a definitive result.
 pub(crate) fn update(window: &PlayerWindow, snapshot: &resolibre_audio::session::Snapshot) {
+    if snapshot.network
+        && snapshot.cover.is_none()
+        && !snapshot.display_next
+        && let Some(art) = snapshot
+            .catalog_preview
+            .as_ref()
+            .and_then(|item| item.art.as_ref())
+        && (1..=160).contains(&art.width)
+        && (1..=160).contains(&art.height)
+        && art.rgba.len() == (art.width * art.height * 4) as usize
+    {
+        let pixels =
+            SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&art.rgba, art.width, art.height);
+        window.set_cover_loading(false);
+        window.set_cover_image(Image::from_rgba8(pixels));
+        window.set_has_cover(true);
+        return;
+    }
     if snapshot.display_next && snapshot.audible_next.is_some() {
         window.set_cover_loading(snapshot.next_cover_pending);
         show(window, snapshot.next_cover.as_deref());
@@ -63,6 +81,31 @@ mod tests {
                 rgba: vec![0; 3].into(),
             }),
         );
+        assert!(!window.get_has_cover());
+    }
+
+    /// Service artwork belongs only to its temporary preview.
+    #[test]
+    fn catalog_preview_cover_is_transient() {
+        use resolibre_audio::network::catalog::{Preview, Thumbnail};
+        i_slint_backend_testing::init_no_event_loop();
+        let window = PlayerWindow::new().unwrap();
+        let mut snapshot = resolibre_audio::session::Snapshot {
+            network: true,
+            catalog_preview: Some(std::sync::Arc::new(Preview {
+                title: "Test".into(),
+                art: Some(Thumbnail {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![255; 4],
+                }),
+            })),
+            ..Default::default()
+        };
+        update(&window, &snapshot);
+        assert!(window.get_has_cover());
+        snapshot.network = false;
+        update(&window, &snapshot);
         assert!(!window.get_has_cover());
     }
 

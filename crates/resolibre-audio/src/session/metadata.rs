@@ -18,6 +18,8 @@ struct CachedMetadata {
     title: Option<String>,
     search_text: String,
     duration_seconds: Option<u32>,
+    lossless: bool,
+    refresh_codec: bool,
 }
 
 #[derive(Default)]
@@ -30,7 +32,9 @@ pub(super) struct MetadataRuntime {
     local_cursor: usize,
     network_probe: Option<(u64, Job)>,
     warmup: Option<Job<crate::metadata::WarmMetadata>>,
-    warmed: bool,
+    warm_requested: bool,
+    deferred_network: Vec<u64>,
+    references: HashMap<u64, [u8; 32]>,
     current: Option<u64>,
     cover_attempted: bool,
     preview: Option<u64>,
@@ -51,6 +55,10 @@ impl MetadataRuntime {
     pub fn retain(&mut self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) -> HashSet<u64> {
         let ids: HashSet<_> = queue.entries().iter().map(|entry| entry.id).collect();
         self.labels.retain(|id, _| ids.contains(id));
+        self.deferred_network.retain(|id| ids.contains(id));
+        self.references.retain(|id, _| ids.contains(id));
+        self.warm_requested = true;
+        self.publish_keys(queue, snapshot);
         self.network_queue.retain(|id| ids.contains(id));
         self.network_pending.retain(|id| ids.contains(id));
         self.local_cursor = 0;
@@ -87,6 +95,11 @@ impl MetadataRuntime {
             }
             _ => filename,
         }
+    }
+
+    /// Include only confirmed lossless codecs, even for files with misleading extensions.
+    pub fn lossless(&self, id: u64) -> bool {
+        self.labels.get(&id).is_some_and(|details| details.lossless)
     }
 
     /// Returns source duration from the shared probe, independent of playback processing.
@@ -161,16 +174,53 @@ impl MetadataRuntime {
         snapshot.cover_revision += 1;
     }
 
-    /// Hydrates small cached labels in one pass; stale removed occurrences cannot be restored.
+    /// Rebuild the compact session projection only on edits or login changes.
+    pub fn publish_keys(&self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) {
+        snapshot.saved.label_keys = if self.references.is_empty() {
+            Arc::default()
+        } else {
+            queue
+                .entries()
+                .iter()
+                .map(|entry| self.references.get(&entry.id).copied().unwrap_or_default())
+                .collect::<Vec<_>>()
+                .into()
+        };
+    }
+
+    /// Bind an offline lookup to an occurrence. A changed account cannot inherit old labels.
+    pub fn bind_key(&mut self, id: u64, key: [u8; 32]) -> bool {
+        if key == [0; 32] {
+            return false;
+        }
+        let previous = self.references.insert(id, key);
+        if previous.is_some_and(|old| old != key) {
+            self.labels.remove(&id);
+            if let Some(job) = &self.warmup {
+                job.cancel();
+            }
+            self.warm_requested = true;
+            return true;
+        }
+        false
+    }
+
+    /// Hydrate every newly installed queue, including additions and playlist switches.
     fn restore_cached(&mut self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) -> bool {
-        if !self.warmed && !queue.entries().is_empty() {
-            self.warmed = true;
+        if self.warm_requested && self.warmup.is_none() {
+            self.warm_requested = false;
             if let Some(config) = &self.persistent {
                 let entries = queue
                     .entries()
                     .iter()
-                    .filter(|entry| !crate::network::is_remote(&entry.source))
-                    .map(|entry| (entry.id, entry.source.clone()))
+                    .filter(|entry| !self.labels.contains_key(&entry.id))
+                    .filter_map(|entry| {
+                        let reference = self.references.get(&entry.id).copied();
+                        if reference.is_none() && crate::network::is_remote(&entry.source) {
+                            return None;
+                        }
+                        Some((entry.id, entry.source.clone(), reference))
+                    })
                     .collect::<Vec<_>>();
                 if !entries.is_empty() {
                     self.warmup = Job::warm(entries, config.clone()).ok();
@@ -181,8 +231,12 @@ impl MetadataRuntime {
             let Some(result) = warmup.poll() else {
                 return false;
             };
+            let cancelled = warmup.is_cancelled();
             self.warmup = None;
-            if let Ok(records) = result {
+            if !cancelled
+                && let Ok(records) = result
+                && !records.is_empty()
+            {
                 let ids: HashSet<_> = queue.entries().iter().map(|entry| entry.id).collect();
                 for (id, details) in records {
                     if ids.contains(&id) && !self.labels.contains_key(&id) {
@@ -192,6 +246,8 @@ impl MetadataRuntime {
                                 title: details.title,
                                 search_text: details.search_text,
                                 duration_seconds: details.duration_seconds,
+                                lossless: details.lossless == Some(true),
+                                refresh_codec: details.lossless.is_none(),
                             },
                         );
                     }
@@ -203,11 +259,28 @@ impl MetadataRuntime {
                     track.title = self.title(entry.id, &entry.source);
                     track.search_text = self.search_text(entry.id, &entry.source);
                     track.duration_seconds = self.duration_seconds(entry.id);
+                    track.lossless = self.lossless(entry.id);
                 }
+                snapshot.rebuild_playback_order();
                 snapshot.queue_revision += 1;
             }
         }
-        true
+        !self.warm_requested
+    }
+
+    /// A playlist switch keeps live access but defers indexing until offline labels have loaded.
+    pub fn defer_network(&mut self, id: u64) {
+        self.deferred_network.push(id);
+    }
+
+    /// Hand only genuine misses back to the authorized network indexer.
+    pub fn take_network_misses(&mut self) -> Vec<u64> {
+        if self.warm_requested || self.warmup.is_some() || self.deferred_network.is_empty() {
+            return Vec::new();
+        }
+        let mut ids = std::mem::take(&mut self.deferred_network);
+        ids.retain(|id| !self.labels.contains_key(id));
+        ids
     }
 
     /// Reconnect retries missing tags once. No restored URI may start a probe on its own.
@@ -239,6 +312,7 @@ impl MetadataRuntime {
 
     /// Cancel header work without joining the reader on the control thread.
     pub fn cancel_network(&mut self) {
+        self.deferred_network.clear();
         self.network_queue.clear();
         self.network_pending.clear();
         if let Some((_, job)) = &self.network_probe {
@@ -361,6 +435,8 @@ impl MetadataRuntime {
                         title: details.title,
                         search_text: details.search_text,
                         duration_seconds: details.duration_seconds,
+                        lossless: details.lossless == Some(true),
+                        refresh_codec: false,
                     },
                 );
                 if cover && self.current == Some(id) {
@@ -373,7 +449,7 @@ impl MetadataRuntime {
                 }
             }
             Err(()) => {
-                self.labels.insert(id, CachedMetadata::default());
+                self.labels.entry(id).or_default().refresh_codec = false;
                 if !self.warned {
                     self.warned = true;
                     eprintln!("warn: some track metadata unavailable; using display fallbacks");
@@ -383,16 +459,20 @@ impl MetadataRuntime {
         let title = self.title(id, &queue.entries()[index].source);
         let search_text = self.search_text(id, &queue.entries()[index].source);
         let duration_seconds = self.duration_seconds(id);
+        let lossless = self.lossless(id);
         if let Some(track) = snapshot.tracks.get(index)
             && (track.title != title
                 || track.search_text != search_text
-                || track.duration_seconds != duration_seconds)
+                || track.duration_seconds != duration_seconds
+                || track.lossless != lossless)
         {
             // The UI can still own the previous labels. Copy only on a visible change.
             let track = &mut Arc::make_mut(&mut snapshot.tracks)[index];
             track.title = title;
             track.search_text = search_text;
             track.duration_seconds = duration_seconds;
+            track.lossless = lossless;
+            snapshot.reposition_track(index);
             snapshot.queue_revision += 1;
         }
     }
@@ -431,8 +511,13 @@ impl MetadataRuntime {
             // Do not rescan a large remote-only Library on every transport tick.
             while let Some(entry) = queue.entries().get(self.local_cursor) {
                 let index = self.local_cursor;
-                if !self.labels.contains_key(&entry.id) && !crate::network::is_remote(&entry.source)
-                {
+                // Older profiles already have text. Fill missing codec facts progressively
+                // through the existing single metadata worker, independent of filters.
+                let missing = self
+                    .labels
+                    .get(&entry.id)
+                    .is_none_or(|label| label.refresh_codec);
+                if missing && !crate::network::is_remote(&entry.source) {
                     // Advance after publication so a cancelled probe can still be retried.
                     return Some(index);
                 }
@@ -459,7 +544,7 @@ impl MetadataRuntime {
                 })
             }
             Err(()) => {
-                self.labels.entry(entry.id).or_default();
+                self.labels.entry(entry.id).or_default().refresh_codec = false;
                 if cover {
                     if current.is_some() {
                         snapshot.cover_pending = false;

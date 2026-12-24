@@ -10,11 +10,11 @@ Desktop NAS browsing, file transfer or internet routing.
 
 ## Current Behavior
 
-React Native and TypeScript render Player, Library, EQ and Devices. The Android
+React Native renders Player, Library, Jellyfin, EQ and Devices. Android’s
 Media3 service owns local playback, audio focus, noisy-output pauses, notification
 and media session independently of React. Scan reads up to 5,000 MediaStore
-music rows in title order. Library opens at the current song. Search keeps queue indexes. Hold to select,
-then analyze or remove. Rescan restores removed entries. Controls and source
+songs by title. Empty scans are silent. Library opens at the current song. Search keeps queue indexes. Hold to select,
+then analyze or remove. Rescan refreshes local rows and keeps Jellyfin. Controls and source
 position persist privately. Analysis results last for the current scan.
 
 Player sizes a square cover around the controls and uses a blurred copy behind
@@ -38,7 +38,7 @@ budget checked between packets. Playback can work without a report.
 TRIM clips measured boundaries. FADE applies both ramps. MIX uses the shared
 fallback duration with complementary gains and promotes a second Media3 decoder.
 No phase, pitch or beat-sync claim. Large queue transitions and focus changes
-need hardware profiling. Android network music sources are deferred.
+need hardware profiling. [Jellyfin](jellyfin.md) works on Android directly and via the paired desktop. See `mobile-jellyfin`.
 
 The desktop announces on a private LAN at startup, even before pairing.
 **Discovery off** persists across restarts. A locked vault defaults to hidden.
@@ -67,7 +67,8 @@ Disconnect stops retries but keeps trust. Discovery off stops LAN retries.
 clears local pins while disconnected. Storage errors appear in Devices.
 
 Protocol v4 sends 48 rows per page and a 512 × 512 RGB cover in chunks.
-Android keeps the full remote cover for the foreground and blurs a copy.
+Paired titles show ` / ` as ` ∕ `. Other path separators hide the label.
+Android blurs a copy of the full cover.
 Both players need v4. Volume drags throttle updates and send the final
 value on release. The seek bar previews the time and sends one command
 on release. Android keeps both sliders at their requested values until

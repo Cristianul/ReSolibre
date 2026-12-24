@@ -6,14 +6,14 @@ Use the `network-playback` profile for Linux and Windows SMB, SFTP, FTP and FTPS
 
 ## Do Not Read For
 
-[Mounted volumes](local-file-import.md), catalog indexing, playlists or editing.
+[Jellyfin](jellyfin.md), [mounts](local-file-import.md), catalog or editing.
 
 ## Current Behavior
 
 **Open → Network** accepts host or host/share (IPv4 defaults to SMB).
 Connect lists shares or folders. Tab focuses password. Enter browses,
 Up returns, Find filters. Open imports selected tracks or the selected/current
-folder recursively, never a server. Open, Add and drag offer Add/Replace
+folder recursively, never a server. Open, Add and drag offer Add/Replace all
 in nonempty Libraries. Play previews one file.
 
 | Example | Access |
@@ -35,8 +35,13 @@ and account. Edits clear drafts. Forget clears both stores.
 folder login once, prompting on missing credentials or failure. Stop invalidates
 late retries. Imports reconnect offline descendants. System media hides tags/art.
 [MIX](dj-mix.md) opens a separate stream per connected queue entry.
-Previews bypass MIX and TRIM/FADE. Hold-scan stays local. Library TRIM/FADE
-uses the current analysis copy when file facts and audio stream match.
+Previews skip MIX. Hold-scan stays local. TRIM/FADE needs matching file facts
+and audio stream for imports or the complete playback buffer for previews.
+
+Desktop streams (including Jellyfin) read ahead while playing. Per deck, mpv
+targets 900 s with 48 MiB forward and 16 MiB back. Files ≤48 MiB also retain
+original blocks in RAM for repeat seeks. Unread or evicted data needs network
+access. Probes skip playback buffering.
 
 Import and Reconnect check [cache](analysis-cache.md) after login and file access.
 Keys use account, address, size and timestamps, plus SMB file ID or SSH host key.
@@ -47,11 +52,11 @@ Cancel stops both. Playback streams independently.
 
 ## Key Files
 
-- [Explorer](../../../apps/desktop/src/picker/music.rs), [login](../../../apps/desktop/src/picker/music/history.rs) and [form](../../../apps/desktop/ui/music-picker.slint).
-- [Session](../../../crates/resolibre-audio/src/session/worker.rs) binds logins to occurrence IDs.
-- [Browser](../../../crates/resolibre-audio/src/network/browse.rs) validates listing data and scopes credentials.
-- [Adapter](../../../crates/resolibre-audio/src/network/mod.rs), [reader](../../../crates/resolibre-audio/src/network/reader.py) and [Windows pipes](../../../crates/resolibre-audio/src/network/windows.rs) own bounded I/O.
-- [Stream callbacks](../../../crates/resolibre-audio/src/network/stream.rs) register one fixed URI. The boxed owner outlives native teardown.
+Desktop uses `src/picker/music.rs`, `music/history.rs` and `ui/music-picker.slint`.
+In `crates/resolibre-audio/src`, `session/worker.rs` binds logins to occurrences.
+Under `network/`, `browse.rs` scopes credentials and validates listings.
+`mod.rs`, `buffer.rs`, `reader.py` and `windows.rs` bound reads. `stream.rs`
+registers one fixed URI. Its boxed owner outlives native teardown.
 
 ## Tests
 
@@ -60,15 +65,16 @@ Cancel stops both. Playback streams independently.
 
 ## Edge Cases
 
-List in 12 s. Scan in pages of ≤128 names (20 s/page, 10 min total).
-Limit depth to 32, entries to 200,000 and relative paths to 64 MiB.
-Stop scan or failure leaves Library intact (50,000 tracks, 32 MiB of paths).
+Linux readers use C locale and Python UTF-8 mode (256 MiB address limit).
+List in 12 s. Scan ≤128 names/page (20 s/page, 10 min total).
+Depth ≤32, ≤200,000 entries, ≤64 MiB of relative paths.
+Stopping or failing preserves Library (50,000 tracks, 32 MiB of paths).
 Skip reported links, special files and unsupported names. Do not rely on FTP
 to report server-side links. Reject embedded login, traversal and escapes.
 
 Reads ≤64 KiB. Six-second opens and replies, 12 s for SMB playback reads.
-A failed SMB read can reopen once per block, twice per stream. Resume the
-same offset only for matching file ID, size and timestamps. Stop interrupts
+SMB retries once per block, twice per stream, at the same offset only for
+matching file ID, size and timestamps. Stop interrupts
 stalls. Only known EOF ends a track.
 
 ## Related Docs

@@ -3,7 +3,7 @@
 ## Read When
 
 Changing the music picker, drops, folder expansion or import lifecycle.
-Use [desktop](../desktop-project-map.md) and [core](../core-project-map.md) rules.
+See [desktop](../desktop-project-map.md) and [core](../core-project-map.md).
 
 ## Do Not Read For
 
@@ -11,15 +11,14 @@ Direct URLs, metadata or saved playlists.
 
 ## Current Behavior
 
-**Open** or **Ctrl+O** opens the 600×364 music explorer directly. Locations
+**Open** or **Ctrl+O** opens the 600×364 explorer. Locations
 lists local and mounted folders, including SMB and SFTP. Enter an absolute
 path and press Enter or Go, or double-click a folder. **Network** opens
 [remote access](network-playback.md) in the same window.
 
-Open appends the displayed folder or a typed local folder recursively
-and queues analysis without interrupting playback. Ctrl/Shift select files
-to open and play. Add offers the drop decision. Scans show track count and
-elapsed seconds. Stop scan keeps the folder open. Cancel closes the picker.
+Open expands the displayed or typed folder. Analysis proceeds one track at a time.
+Ctrl/Shift select files. Scans show track count and elapsed time.
+Stop scan keeps the folder open. Cancel closes the picker.
 
 Drop local files/folders on Player or Library. Native per-file events form one
 bounded batch after 100 ms without another drop. A worker recursively expands
@@ -28,14 +27,14 @@ chooser/scan list comes from `resolibre_audio::media_formats`: audio and video
 containers, including MP4/M4A, MKV and WebM. Only audio plays. Extensions select
 candidates; decoding validates content. Unrelated files are ignored silently.
 
-For a nonempty queue, the receiving window shows Add / Replace:
-- Add appends without changing current audio.
-- Replace atomically installs the batch, stops audio and selects its first entry.
-- Escape or an outside click cancels. A repeated choice has no effect.
-- An empty queue adds directly, without prompting or autoplay.
+Open, Add, drops, Network and Jellyfin share one Library decision after collection.
+An empty Library adds directly, even during playlist playback.
+- Add appends. Opening selected files starts the first new track.
+- Replace all stops and selects the first new entry. Source files stay intact.
+- Escape or an outside click cancels. Repeated choices are inert.
+- Direct Jellyfin Play reuses or appends just the tapped song without asking.
 
-The menu is clamped inside its window near the last native pointer position
-(fallback near the header). Hiding Library cancels its menu; a scan finishing
+The drop menu stays inside the window near the pointer or header. Hiding Library cancels its menu; a scan finishing
 after it is hidden presents the choice in Player. Playback controls remain live
 during scanning. Open waits while a drop is pending; additional drops while
 scanning/choosing are rejected with feedback. Startup restore precedes imports.

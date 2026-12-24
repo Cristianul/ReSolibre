@@ -21,7 +21,7 @@ saved login. The cache rebuilds on demand. Both scopes require confirmation
 and close the player after workers stop.
 
 **Reset application data** names imported library entries, analyses, cached
-metadata, saved network login, EQ presets and settings. Cancel leaves everything untouched.
+metadata, saved network login, EQ presets and settings. Reset forgets the playlist location and preserves playlist files.
 Confirm stops playback/analysis, cancels imports/pickers and waits for accepted
 commands and pending preset/session writes. One owned background job then removes
 known data from the current profile; ReSolibre closes. Full reset restores defaults.

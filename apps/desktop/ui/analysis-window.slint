@@ -1,3 +1,4 @@
+import { MediaText } from "components/media-text.slint";
 import { ShortcutScope, ShortcutAction } from "components/keyboard-shortcuts.slint";
 import { TempoTimeline, TempoZone } from "components/tempo-timeline.slint";
 export { TempoZone }
@@ -54,7 +55,7 @@ export component AnalysisWindow inherits Window {
                 toggle-maximize => { root.maximized = !root.maximized; }
                 request-close => { root.close(); }
             }
-            Text { text: root.track-title; color: Theme.text; font-size: 19px; font-weight: 600; overflow: elide; }
+            MediaText { text: root.track-title; color: Theme.text; font-size: 19px; font-weight: 600; overflow: elide; }
             Text { text: root.facts; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
             Text { text: root.status-text; color: Theme.text; font-size: 13px; accessible-live-region: polite; }
             Text { text: root.frequency-note; color: Theme.muted; font-size: 11px; wrap: word-wrap; }

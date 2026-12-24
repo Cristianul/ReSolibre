@@ -3,8 +3,11 @@ import { Image } from "react-native";
 import { colors } from "./Controls";
 
 const icons = {
+  Search: require("../assets/icons/search.png"),
+  Chevron: require("../assets/icons/chevron-down.png"),
   Player: require("../assets/icons/disc-3.png"),
   Library: require("../assets/icons/list-music.png"),
+  Jellyfin: require("../assets/icons/chart-no-axes-column-decreasing.png"),
   EQ: require("../assets/icons/sliders-vertical.png"),
   Devices: require("../assets/icons/monitor-smartphone.png"),
   Desktop: require("../assets/icons/monitor.png"),

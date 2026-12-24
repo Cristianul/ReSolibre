@@ -37,6 +37,7 @@ pub(crate) struct Details {
     pub title: Option<String>,
     pub search_text: String,
     pub duration_seconds: Option<u32>,
+    pub lossless: Option<bool>,
     pub cover: Option<Arc<Cover>>,
 }
 
@@ -48,6 +49,7 @@ impl From<resolibre_storage::metadata::Metadata> for Details {
             title: record.title,
             search_text: record.search_text,
             duration_seconds: record.duration_seconds,
+            lossless: record.lossless,
             cover: None,
         }
     }
@@ -121,23 +123,44 @@ fn inspect_cached(
     cancel: &AtomicBool,
     config: Option<&crate::analysis_cache::CacheConfig>,
 ) -> Result<Details, ()> {
-    let started = Instant::now();
-    // Linux O_NONBLOCK/O_NOFOLLOW: never wait on a FIFO or follow an imported symlink.
     let file = crate::platform::open_media(&path, false).map_err(|_| ())?;
     let key = SourceKey::read(&file, 0).map_err(|_| ())?;
     let facts = key.metadata_key();
-    if !want_cover && let Some(details) = config.and_then(|cache| cache.labels(&facts)) {
-        if !crate::analysis_cache::unchanged(&file, key, cancel) {
-            return Err(());
-        }
-        return Ok(details);
+    let known = config.and_then(|cache| cache.labels(&facts));
+    if !want_cover
+        && known
+            .as_ref()
+            .is_some_and(|details| details.lossless.is_some())
+        && let Some(details) = known
+    {
+        return crate::analysis_cache::unchanged(&file, key, cancel)
+            .then_some(details)
+            .ok_or(());
     }
-    let details = probe_file(&file, want_cover, cancel, started)?;
+
+    let reference = if config.is_some() && known.is_none() {
+        crate::platform::independent_file(&file)
+            .ok()
+            .and_then(|input| resolibre_storage::metadata::file_reference(input, cancel))
+    } else {
+        None
+    };
+    let copied = if !want_cover && let (Some(cache), Some(reference)) = (config, reference) {
+        cache
+            .copied_labels(&reference)
+            .filter(|label| label.lossless.is_some())
+    } else {
+        None
+    };
+    let details = match copied {
+        Some(labels) => labels,
+        None => probe_file(&file, want_cover, cancel, Instant::now())?,
+    };
     if !crate::analysis_cache::unchanged(&file, key, cancel) {
         return Err(());
     }
     if let Some(cache) = config {
-        cache.save_labels(&facts, &details);
+        cache.save_labels(&facts, &details, reference.as_ref());
     }
     Ok(details)
 }
@@ -174,8 +197,19 @@ pub(crate) fn probe_file(
         title,
         search_text,
         duration_seconds: track_duration(&json),
+        lossless: track_lossless(&json),
         cover,
     })
+}
+
+/// Use the same codec allowlist as Track Info. Extensions and provenance are not codec evidence.
+fn track_lossless(json: &Value) -> Option<bool> {
+    let audio = json["streams"]
+        .as_array()?
+        .iter()
+        .find(|stream| stream["codec_type"] == "audio")?;
+    let codec = crate::formats::audio_codec(audio["codec_name"].as_str()?.as_bytes());
+    Some(codec.compression() == resolibre_core::track_info::CompressionKind::Lossless)
 }
 
 /// Prefers first-audio-stream timing, then container timing; ignores individual video streams.
@@ -253,15 +287,39 @@ fn search_tags(json: &Value) -> String {
     let Some(audio) = audio else {
         return String::new();
     };
-    let mut fields = Vec::new();
-    for name in SEARCH_FIELDS {
-        if let Some(value) =
-            tag(&json["format"]["tags"], name).or_else(|| tag(&audio["tags"], name))
-        {
-            fields.push(value);
-        }
-    }
+    // Keep empty slots so an album cannot become the artist when tags are missing.
+    let fields = SEARCH_FIELDS.map(|name| {
+        tag(&json["format"]["tags"], name)
+            .or_else(|| tag(&audio["tags"], name))
+            .unwrap_or_default()
+    });
     fields.join("\n").to_lowercase()
+}
+
+/// Borrow lowercase artist and song keys from a Library label, including its filename fallback.
+pub fn library_sort_fields<'a>(display: &str, search: &'a str) -> (&'a str, &'a str) {
+    let mut fields = search.split('\n');
+    let filename = fields.next().unwrap_or_default();
+    let Some(artist) = fields.next() else {
+        return ("", filename);
+    };
+    let title = fields.next().unwrap_or_default();
+
+    if fields.count() == SEARCH_FIELDS.len() - 2 {
+        let song = if title.is_empty() { filename } else { title };
+        return (artist, song);
+    }
+
+    // Older cache records omitted empty slots. Only accept keys confirmed by the
+    // complete display label, since a dash may also be part of either tag.
+    let label = display.to_lowercase();
+    if label == artist {
+        return ("", artist);
+    }
+    if !title.is_empty() && label == format!("{artist} – {title}") {
+        return (artist, title);
+    }
+    ("", filename)
 }
 
 /// Bounds Unicode text and neutralizes control/bidi characters before plain-text presentation.
@@ -315,7 +373,7 @@ pub(crate) type WarmMetadata = Vec<(u64, Details)>;
 impl Job<WarmMetadata> {
     /// Restores only unchanged metadata; never hashes, probes or decodes music during warmup.
     pub(crate) fn warm(
-        entries: Vec<(u64, PathBuf)>,
+        entries: Vec<(u64, PathBuf, Option<[u8; 32]>)>,
         config: Arc<crate::analysis_cache::CacheConfig>,
     ) -> Result<Self, ()> {
         let cancel = Arc::new(AtomicBool::new(false));
@@ -327,9 +385,19 @@ impl Job<WarmMetadata> {
                     return Ok(Vec::new());
                 };
                 let mut records = Vec::new();
-                for (id, path) in entries {
+                for (id, path, reference) in entries {
                     if worker_cancel.load(Ordering::Relaxed) {
                         return Err(());
+                    }
+                    if crate::network::is_remote(&path) {
+                        if let Some(reference) = reference {
+                            match database.linked_metadata(&reference, false) {
+                                Ok(Some(record)) => records.push((id, Details::from(record))),
+                                Ok(None) => {}
+                                Err(_) => config.warn(),
+                            }
+                        }
+                        continue;
                     }
                     let Ok(file) = crate::platform::open_media(&path, false) else {
                         continue;

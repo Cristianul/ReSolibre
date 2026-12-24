@@ -6,6 +6,8 @@ use slint::ComponentHandle;
 /// Duplicate occurrences must not be identified by display name or source path.
 pub(super) fn sample() -> Snapshot {
     let tracks = [1, 2].map(|id| TrackLabel {
+        network: false,
+        lossless: false,
         id,
         title: "duplicate".into(),
         search_text: "private".into(),

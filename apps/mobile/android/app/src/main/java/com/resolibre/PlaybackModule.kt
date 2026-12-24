@@ -42,6 +42,13 @@ class PlaybackModule(private val context: ReactApplicationContext) :
                         promise.resolve(null)
                         return@runOnUiQueueThread
                     }
+                    if (command == "jellyfin") {
+                        service.jellyfin(JSONObject(data)) { result ->
+                            if (result == null) promise.reject("catalog", "Jellyfin unavailable")
+                            else promise.resolve(result)
+                        }
+                        return@runOnUiQueueThread
+                    }
                     promise.resolve(service.handle(command, JSONObject(data)).toString())
                 }
             } catch (_: Exception) {

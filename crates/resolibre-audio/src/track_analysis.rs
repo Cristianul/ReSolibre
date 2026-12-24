@@ -33,6 +33,7 @@ pub(crate) enum TrackInput {
     Network {
         track: crate::network::NetworkTrack,
         cover: bool,
+        playback: Option<Arc<crate::network::PlaybackBuffer>>,
     },
 }
 
@@ -44,6 +45,7 @@ enum Prepared {
         file: File,
         key: SourceKey,
         facts: Option<Vec<u8>>,
+        origin: Option<EdgeOrigin>,
     },
 }
 
@@ -63,6 +65,7 @@ impl TrackInput {
                 file,
                 key,
                 facts: Some(key.metadata_key()),
+                origin: None,
             }),
             Self::Path(path) => {
                 let file = crate::platform::open_media(&path, false).map_err(|_| UNAVAILABLE)?;
@@ -80,9 +83,28 @@ impl TrackInput {
                     file,
                     key,
                     facts: Some(facts),
+                    origin: None,
                 })
             }
-            Self::Network { track, cover } => {
+            Self::Network {
+                track,
+                cover,
+                playback,
+            } => {
+                let reference = track.label_key;
+                if let Some(buffer) = playback
+                    && let Some(file) = buffer.snapshot(cancel).map_err(|_| UNAVAILABLE)?
+                {
+                    if let Some(key) = buffer.facts {
+                        let _ = network_key.set(key);
+                    }
+                    let recording = Recording {
+                        reference,
+                        facts: buffer.facts,
+                        origin: Some(EdgeOrigin::Playback(Arc::downgrade(&buffer))),
+                    };
+                    return recording.prepare(file, cover, config, cancel, metadata);
+                }
                 let need_key = cover || config.is_some() || track.has_open_facts();
                 let source = crate::network::Source::start(track).map_err(|_| UNAVAILABLE)?;
                 let facts = source
@@ -98,40 +120,88 @@ impl TrackInput {
                 {
                     source.verify_hit(cancel).map_err(|_| UNAVAILABLE)?;
                     if let Some(labels) = cache.labels(&facts) {
+                        cache.link_network_hit(&reference, &facts);
                         let _ = metadata.try_send(labels);
                     }
                     return Ok(Prepared::Hit(report, digest));
                 }
 
                 let file = source.analysis_file(cancel).map_err(|_| UNAVAILABLE)?;
-                let key = SourceKey::read(&file, u32::MAX).map_err(|_| UNAVAILABLE)?;
-                if let Ok(details) =
-                    crate::metadata::probe_file(&file, cover, cancel, std::time::Instant::now())
-                {
-                    if let (Some(cache), Some(facts)) = (config, facts)
-                        && !cancel.load(Ordering::Acquire)
-                    {
-                        cache.save_labels(&facts, &details);
-                    }
-                    let _ = metadata.try_send(details);
-                }
-                // Never index the ephemeral copy's inode or timestamps.
-                Ok(Prepared::Opened {
-                    file,
-                    key,
-                    facts: facts.map(Vec::from),
-                })
+                let recording = Recording {
+                    reference,
+                    facts,
+                    origin: facts.filter(|_| cover).map(EdgeOrigin::Verified),
+                };
+                recording.prepare(file, cover, config, cancel, metadata)
             }
         }
     }
 }
 
+struct Recording {
+    reference: [u8; 32],
+    facts: Option<[u8; 32]>,
+    origin: Option<EdgeOrigin>,
+}
+
+impl Recording {
+    /// Probe the same private snapshot for both playback-buffer and independent transfers.
+    fn prepare(
+        self,
+        file: File,
+        cover: bool,
+        config: Option<&crate::analysis_cache::CacheConfig>,
+        cancel: &AtomicBool,
+        metadata: &mpsc::SyncSender<crate::metadata::Details>,
+    ) -> Result<Prepared, &'static str> {
+        let key = SourceKey::read(&file, u32::MAX).map_err(|_| UNAVAILABLE)?;
+        if let Ok(details) =
+            crate::metadata::probe_file(&file, cover, cancel, std::time::Instant::now())
+        {
+            if let Some(cache) = config
+                && !cancel.load(Ordering::Acquire)
+            {
+                cache.save_labels(
+                    &self.facts.unwrap_or(self.reference),
+                    &details,
+                    Some(&self.reference),
+                );
+            }
+            let _ = metadata.try_send(details);
+        }
+        // Never index the ephemeral copy's inode or timestamps.
+        Ok(Prepared::Opened {
+            file,
+            key,
+            facts: self.facts.map(Vec::from),
+            origin: self.origin,
+        })
+    }
+}
+
+/// A weak reference identifies the exact playback bytes without extending their lifetime.
+enum EdgeOrigin {
+    Verified([u8; 32]),
+    Playback(std::sync::Weak<crate::network::PlaybackBuffer>),
+}
+
 /// A complete measurement is usable only for this account, original file and selected stream.
-#[derive(Clone, Copy)]
 pub(crate) struct NetworkEdges {
-    pub key: [u8; 32],
+    origin: EdgeOrigin,
     pub stream: u32,
     pub analysis: resolibre_core::playback_edges::EdgeAnalysis,
+}
+
+impl NetworkEdges {
+    /// Never match an unstamped independent download by URL, length or title.
+    pub(crate) fn matches(&self, source: &crate::network::Source) -> bool {
+        match &self.origin {
+            EdgeOrigin::Verified(key) => source.edge_key() == Some(*key),
+            EdgeOrigin::Playback(origin) => source
+                .playback_buffer()
+                .is_some_and(|buffer| origin.ptr_eq(&Arc::downgrade(&buffer))),
+        }
+    }
 }
 
 /// Reuse the current track's verified temporary copy, including on a spectrum cache hit.
@@ -139,7 +209,7 @@ pub(crate) struct NetworkEdges {
 fn network_edges(
     file: &File,
     key: SourceKey,
-    facts: [u8; 32],
+    origin: EdgeOrigin,
     cancel: &AtomicBool,
 ) -> Option<NetworkEdges> {
     let deadline = Duration::from_secs(15);
@@ -152,7 +222,7 @@ fn network_edges(
             let stream = reader.selected_stream();
             let analysis = original_audio::pcm::decode(reader, cancel, started, deadline)?;
             Ok(NetworkEdges {
-                key: facts,
+                origin,
                 stream,
                 analysis,
             })
@@ -206,12 +276,12 @@ impl TrackJob {
             .name("resolibre-analysis".into())
             .spawn(move || {
                 let prepared = input.prepare(cache_config.as_deref(), force, &worker_cancel, &metadata_sender, &worker_key)?;
-                let (file, key, facts) = match prepared {
+                let (file, key, facts, origin) = match prepared {
                     Prepared::Hit(report, digest) => return Ok((report, Some(digest))),
-                    Prepared::Opened { file, key, facts } => (file, key, facts),
+                    Prepared::Opened { file, key, facts, origin } => (file, key, facts, origin),
                 };
                 if current_network {
-                    let measured = worker_key.get().and_then(|facts| network_edges(&file, key, *facts, &worker_cancel));
+                    let measured = origin.and_then(|source| network_edges(&file, key, source, &worker_cancel));
                     let _ = bounds_sender.try_send(measured);
                 }
                 let retained = file.try_clone().map_err(|_| UNAVAILABLE)?;

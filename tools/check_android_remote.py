@@ -101,10 +101,23 @@ def journey(emu, peer):
     if any(n["text"] == "Remote song 0" for n in emu.screen()):
         raise AssertionError("Library stayed at the first page")
     print("PASS Library scrolled to row 1234")
+    emu.press("Jellyfin")
+    emu.press("Add to Library")
+    if event(peer, "accepted ") != "Service { page: 1, intent: Add }":
+        raise AssertionError("Wrong remote import")
+    emu.press("Open Test album")
+    if event(peer, "accepted ") != "Service { page: 3, intent: Activate(0) }":
+        raise AssertionError("Wrong remote album")
+    emu.press("Play Test stream")
+    if event(peer, "accepted ") != "Service { page: 2, intent: Activate(0) }":
+        raise AssertionError("Wrong remote track")
+    emu.find("Test stream")
+    emu.session("PLAYING")
+    print("PASS remote Jellyfin album, track and playback")
     emu.press("Devices")
     emu.press("This phone")
     time.sleep(2)
-    if "Remote song 1234" in emu.adb("shell", "dumpsys", "media_session"):
+    if "Test stream" in emu.adb("shell", "dumpsys", "media_session"):
         raise AssertionError("Remote session survived local selection")
     emu.press("Devices")
     emu.press("Forget device")

@@ -1,3 +1,6 @@
+import { NamedPlaylist, PlaylistMembership, PlaylistAction } from "components/playlist-menu.slint";
+import { MusicService, ServiceRow } from "music-service.slint";
+export { MusicService, ServiceRow }
 import { Devices, SuggestedDevice } from "devices.slint";
 export { Devices, SuggestedDevice }
 import { MusicPicker, MusicPlace, MusicEntry } from "music-picker.slint";
@@ -12,9 +15,11 @@ import { Branding } from "components/branding.slint";
 export { Branding }
 import { EqualizerPanel, EqBand } from "components/equalizer-panel.slint";
 export { EqBand }
-import { TrackRow, AnalysisRow } from "components/playlist-panel.slint";
+import { TrackRow, AnalysisRow, LibraryOrder } from "components/playlist-panel.slint";
+import { LibraryFilter, FilterSource } from "components/library-filter.slint";
+export { LibraryFilter, FilterSource }
 import { PlaylistWindow } from "playlist-window.slint";
-export { TrackRow, AnalysisRow, PlaylistWindow }
+export { NamedPlaylist, PlaylistMembership, PlaylistAction, TrackRow, AnalysisRow, LibraryOrder, PlaylistWindow }
 import { ThemesWindow } from "themes-window.slint";
 export { ThemesWindow }
 import { AnalysisWindow, TempoZone } from "analysis-window.slint";
@@ -123,6 +128,13 @@ export component PlayerWindow inherits Window {
         && !root.network-dialog && !root.app-menu-open && !root.reset-confirm && !root.eq-dialog-open && !root.drop-menu;
     private property <bool> title-group-moving: false;
     in property <bool> picking: false;
+    in property <[NamedPlaylist]> playlists;
+    in property <string> playlist-folder;
+    in property <string> playlists-status;
+    in property <string> playlists-label;
+    in property <bool> playlists-busy;
+    in property <int> playlists-done;
+    callback playlist-request(PlaylistAction, string, [string]);
     in property <[TrackRow]> tracks;
     in property <[AnalysisRow]> analysis-states;
     in property <int> analysis-pending;
@@ -141,6 +153,8 @@ export component PlayerWindow inherits Window {
     out property <float> eq-reveal: root.eq-expanded ? 1 : 0;
     animate eq-reveal { duration: root.drawer-duration; easing: cubic-bezier(0.4, 0, 0.2, 1); }
     in property <bool> playlist-visible: false;
+    callback choose-library-order(LibraryOrder);
+    in-out property <LibraryOrder> library-order: LibraryOrder.queue;
     in-out property <bool> playlist-requested: true;
     in property <string> playlist-error;
     in property <string> theme-error;
@@ -158,6 +172,8 @@ export component PlayerWindow inherits Window {
     in property <bool> tray-ready;
     callback select-theme(bool);
     callback toggle-playlist();
+    callback show-library();
+    in property <bool> service-active;
     callback begin-group-move() -> bool;
     callback update-group-move();
     callback end-group-move();

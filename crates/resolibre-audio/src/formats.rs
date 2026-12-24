@@ -147,7 +147,7 @@ impl LocalPlayer {
 }
 
 /// Maps exact decoder identifiers, never extensions, descriptions or inferred provenance.
-fn audio_codec(value: &[u8]) -> AudioCodec {
+pub(crate) fn audio_codec(value: &[u8]) -> AudioCodec {
     match value {
         b"flac" => AudioCodec::Flac,
         b"alac" => AudioCodec::Alac,

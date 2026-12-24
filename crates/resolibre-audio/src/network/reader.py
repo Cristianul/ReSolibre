@@ -344,7 +344,12 @@ def list_entries(source, recursive, limits):
 
 def cache_key(source, request):
     """Only an opened file can supply a key. Never include the password or trust-file path."""
-    if isinstance(source, Share):
+    if request[0] in ("jellyfin", "jellyfin+http"):
+        tag = source.strong_tag()
+        if not tag:
+            return bytes(32)
+        facts = [source.size, tag]
+    elif isinstance(source, Share):
         size, inode, times = source.initial
         if not any(times):
             return bytes(32)
@@ -370,14 +375,18 @@ def serve():
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         resource.setrlimit(resource.RLIMIT_AS, (256 << 20, 256 << 20))
     request = json.loads(sys.stdin.buffer.readline(32768))
-    if request[-1] not in ("list", "tree", "play"):
+    if request[-1] not in ("list", "tree", "play", "catalog"):
         raise ValueError
-    adapter = {"smb": Share, "smb3": Share, "ftp": Transfer, "ftps": Transfer, "sftp": Sftp}[request[0]]
+    adapter = {"smb": Share, "smb3": Share, "ftp": Transfer, "ftps": Transfer, "sftp": Sftp,
+               "jellyfin": Jellyfin, "jellyfin+http": Jellyfin}[request[0]]
     listing = request[-1] in ("list", "tree")
     if listing:
         limits = request.pop(-2)
     source = adapter(*request)
     try:
+        if request[-1] == "catalog":
+            source.catalog(json.loads(sys.stdin.buffer.readline(4096)))
+            return
         if listing:
             list_entries(source, request[-1] == "tree", limits)
             return

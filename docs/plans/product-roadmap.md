@@ -28,10 +28,10 @@ not a promise of first-release delivery or a new platform support claim.
 | Device adaptation, gapless, ten-band EQ/presets | Adaptation/local EQ implemented; gapless planned | [Audio/EQ](../architecture/target/audio-and-equalizer.md) |
 | App-only volume, global normalization, crossfade, signal path | App volume implemented; other processing planned | [Processing](../architecture/target/audio-processing.md) |
 | Beat-aligned crossfade with bounded tempo adjustment | Desired later enhancement; detector/stretching experimental | [Processing](../architecture/target/audio-processing.md) |
-| Large catalog, native playlists, M3U/M3U8 | Catalog first; playlists/M3U reevaluated after Jellyfin, deferred unless needed | [Library/playlists](../architecture/target/library-and-playlists.md) |
+| Large catalog, native playlists, M3U/M3U8 | [Desktop M3U8](../architecture/features/named-playlists.md) implemented. Catalog and general import later | [Library/playlists](../architecture/target/library-and-playlists.md) |
 | Stable IDs, missing references | Minimal contracts before persistence; advanced matching deferred | [Library/playlists](../architecture/target/library-and-playlists.md) |
 | Duplicate candidates, relinking, library health | Desired enhancements; detailed cross-source identity design later | [Library/playlists](../architecture/target/library-and-playlists.md) |
-| Jellyfin then Navidrome; external playlist comparison/sync | Jellyfin after direct network tracks, then Navidrome. Read/import before bidirectional writes | [Sources](../architecture/target/library-and-sources.md), [playlists](../architecture/target/library-and-playlists.md) |
+| Jellyfin then Navidrome; external playlist comparison/sync | Jellyfin catalog and read-only playlists implemented. Navidrome and sync later | [Sources](../architecture/target/library-and-sources.md), [playlists](../architecture/target/library-and-playlists.md) |
 | Individual/bulk tags, artwork, filename transforms | Desired enhancements after read-only baseline | [Metadata editing](../architecture/target/metadata-editing.md) |
 | Track details, spectrogram and live spectrum | Requested next; [focused plan](track-analysis-plan.md), PCM feasibility first | [Analysis/radio](../architecture/target/analysis-and-radio.md) |
 | Offline Track Radio, detailed genres, optional recommendations | Medium/future; models and quality experimental | [Analysis/radio](../architecture/target/analysis-and-radio.md) |
@@ -73,10 +73,8 @@ Keep device/resource acceptance separate from this listening feedback.
    2026-12-22. Keep device-specific testing and resource acceptance open.
    Preserve packaging/licensing and reproducible Linux release gates; EQ remains
    required in each client's first release. Confirm remaining release scope there.
-6. Add Jellyfin browse/play. Validate source/credential isolation, bounded network
-   work, failure recovery and local regressions. Then reevaluate playlist needs:
-   implement only what is needed; otherwise defer native/service playlists, copies
-   and M3U further. Existing queue/session restoration remains available.
+6. [Jellyfin browse/play](../architecture/features/jellyfin.md) implemented. Validate real servers, source/credential isolation, bounded network
+   work, failure recovery and local regressions. Desktop mixed-source M3U8 lists implemented. Service sync remains deferred. Existing queue/session restoration remains available.
 7. Add signal-path detail, normalization/crossfade beyond feasibility, bounded analysis,
    spectral tools and metadata/artwork workflows incrementally. Advanced matching,
    relinking and duplicates remain later.

@@ -26,11 +26,34 @@ pub(crate) struct AnalysisJob {
 impl AnalysisJob {
     /// Starts at most one owned decoder; the session polls completion without blocking controls.
     pub(crate) fn start(file: File, key: SourceKey) -> Result<Self, &'static str> {
+        Self::spawn(move |_| Ok((file, key)))
+    }
+
+    /// Preview streams have no Library analysis job. Decode only a complete private copy.
+    pub(crate) fn start_preview(
+        buffer: Arc<crate::network::PlaybackBuffer>,
+        stream: u32,
+    ) -> Result<Self, &'static str> {
+        Self::spawn(move |cancel| {
+            let file = buffer
+                .snapshot(cancel)
+                .map_err(|_| UNAVAILABLE)?
+                .ok_or(UNAVAILABLE)?;
+            let key = SourceKey::read(&file, stream)?;
+            Ok((file, key))
+        })
+    }
+
+    /// Open the independent input on the worker before starting the decode deadline.
+    fn spawn(
+        open: impl FnOnce(&AtomicBool) -> Result<(File, SourceKey), &'static str> + Send + 'static,
+    ) -> Result<Self, &'static str> {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let thread = thread::Builder::new()
             .name("resolibre-trim".into())
             .spawn(move || {
+                let (file, key) = open(&worker_cancel)?;
                 original_audio::decode(file, key, &worker_cancel, DEADLINE, |reader, started| {
                     pcm::decode(reader, &worker_cancel, started, DEADLINE)
                 })

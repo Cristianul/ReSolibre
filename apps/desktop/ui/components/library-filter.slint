@@ -1,0 +1,144 @@
+import { Theme } from "theme.slint";
+import { TextField } from "text-field.slint";
+import { ActionButton } from "controls.slint";
+
+export enum FilterSource { all, local, network }
+export struct LibraryFilter {
+    minutes-over: string, minutes-under: string, min-bpm: string, max-bpm: string,
+    source: FilterSource, analyzed: bool, lossless: bool,
+}
+
+component FilterButton inherits ActionButton {
+    compact: true; quiet: true; show-icon: false;
+    label: self.caption;
+    content-padding: 3px;
+}
+
+component RowLabel inherits Text {
+    width: 65px; font-size: 12px; color: Theme.muted;
+    vertical-alignment: center;
+}
+
+component LimitLabel inherits Text {
+    width: 35px; font-size: 11px; color: Theme.text;
+    vertical-alignment: center; horizontal-alignment: right;
+}
+
+component LimitField inherits TextField {
+    placeholder: "—";
+    private property <string> previous;
+    init => { root.previous = root.text; }
+    edited(value) => {
+        if value.character-count > 8 { root.text = root.previous; }
+        else { root.previous = value; }
+    }
+}
+
+// Keep edits local until Apply. Outside clicks and Escape leave the active filter intact.
+export component FilterMenu inherits FocusScope {
+    in property <LibraryFilter> current;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    private property <FilterSource> source: root.current.source;
+    private property <bool> analyzed: root.current.analyzed;
+    private property <bool> lossless: root.current.lossless;
+    private property <LibraryFilter> choice: {
+        minutes-over: longer.text, minutes-under: shorter.text,
+        min-bpm: slow.text, max-bpm: fast.text,
+        source: root.source, analyzed: root.analyzed, lossless: root.lossless,
+    };
+    pure callback validate(LibraryFilter) -> string;
+    private property <string> error: root.validate(root.choice);
+    callback apply(LibraryFilter);
+    callback reset();
+    callback dismiss();
+    init => { root.focus(); }
+    // Avoid applying incomplete or reversed ranges from keyboard submissions.
+    function submit() { if root.error == "" { root.apply(root.choice); } }
+    key-pressed(event) => {
+        if event.text == Key.Escape { root.dismiss(); return accept; }
+        if event.text == Key.Return { root.submit(); return accept; }
+        return reject;
+    }
+    TouchArea { clicked => { root.dismiss(); } }
+    card := Rectangle {
+        width: min(306px, root.width - 20px);
+        height: 5 * Theme.compact-control + 6 * Theme.compact-gap;
+        x: clamp(root.anchor-x - self.width / 2, 10px, root.width - self.width - 10px);
+        y: max(10px, root.anchor-y - self.height - Theme.compact-gap);
+        background: Theme.inset; border-color: Theme.edge; border-width: 1px; border-radius: 6px;
+        TouchArea { }
+        VerticalLayout {
+            padding: Theme.compact-gap; spacing: Theme.compact-gap;
+            HorizontalLayout {
+                height: Theme.compact-control; spacing: Theme.compact-gap;
+                RowLabel { text: @tr("Minutes"); }
+                LimitLabel { text: @tr("Over"); }
+                longer := LimitField {
+                    text: root.current.minutes-over; label: @tr("Longer than in minutes");
+                    dismissed => { root.dismiss(); } accepted => { root.submit(); }
+                }
+                LimitLabel { text: @tr("Under"); }
+                shorter := LimitField {
+                    text: root.current.minutes-under; label: @tr("Shorter than in minutes");
+                    dismissed => { root.dismiss(); } accepted => { root.submit(); }
+                }
+            }
+            HorizontalLayout {
+                height: Theme.compact-control; spacing: Theme.compact-gap;
+                RowLabel { text: "BPM"; }
+                LimitLabel { text: @tr("Min"); }
+                slow := LimitField {
+                    text: root.current.min-bpm; label: @tr("Minimum BPM");
+                    dismissed => { root.dismiss(); } accepted => { root.submit(); }
+                }
+                LimitLabel { text: @tr("Max"); }
+                fast := LimitField {
+                    text: root.current.max-bpm; label: @tr("Maximum BPM");
+                    dismissed => { root.dismiss(); } accepted => { root.submit(); }
+                }
+            }
+            HorizontalLayout {
+                height: Theme.compact-control; spacing: Theme.compact-gap;
+                RowLabel { text: @tr("Source"); }
+                FilterButton {
+                    caption: @tr("All"); label: @tr("All sources"); active: root.source == FilterSource.all;
+                    clicked => { root.source = FilterSource.all; }
+                }
+                FilterButton {
+                    caption: @tr("Local"); active: root.source == FilterSource.local;
+                    clicked => { root.source = FilterSource.local; }
+                }
+                FilterButton {
+                    caption: @tr("Network"); active: root.source == FilterSource.network;
+                    clicked => { root.source = FilterSource.network; }
+                }
+            }
+            HorizontalLayout {
+                height: Theme.compact-control; spacing: Theme.compact-gap;
+                RowLabel { text: @tr("Only"); }
+                FilterButton {
+                    caption: @tr("Analyzed"); active: root.analyzed;
+                    clicked => { root.analyzed = !root.analyzed; }
+                }
+                FilterButton {
+                    caption: @tr("Lossless"); active: root.lossless;
+                    clicked => { root.lossless = !root.lossless; }
+                }
+            }
+            HorizontalLayout {
+                height: Theme.compact-control; spacing: Theme.compact-gap;
+                FilterButton { caption: @tr("Reset"); label: @tr("Reset filters"); clicked => { root.reset(); } }
+                FilterButton {
+                    width: 140px; quiet: false; label: @tr("Apply filters");
+                    caption: root.error == "" ? @tr("Apply filters") : root.error;
+                    enabled: root.error == ""; clicked => { root.submit(); }
+                }
+                FilterButton {
+                    width: 30px; show-icon: true; icon: @image-url("../assets/x.svg");
+                    label: @tr("Close filters"); clicked => { root.dismiss(); }
+                }
+            }
+        }
+    }
+}

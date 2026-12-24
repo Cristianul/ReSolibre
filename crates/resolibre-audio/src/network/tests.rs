@@ -64,11 +64,10 @@ fn rejects_ambiguous_destinations_before_io() {
     assert!(NetworkTrack::new("ftps://host:2121/s.wav", "account", "secret").is_ok());
 }
 
-/// A private socket fixture supplies short, truncated and malformed replies without a server.
-#[test]
+/// Provide a private five-byte recording without a live server.
 #[cfg(unix)]
-fn bounded_reads_and_eof() {
-    let (socket, mut peer) = UnixStream::pair().unwrap();
+fn test_recording() -> (Source, UnixStream) {
+    let (socket, peer) = UnixStream::pair().unwrap();
     let child = Command::new("/usr/bin/true").spawn().unwrap();
     let source = Source {
         socket,
@@ -81,8 +80,40 @@ fn bounded_reads_and_eof() {
         probe_budget: None,
         has_open_facts: false,
         smb: false,
+        buffer: Default::default(),
         playback_key: Default::default(),
     };
+    (source, peer)
+}
+
+/// Unaligned seeks use whole blocks, even when the helper returns short reads.
+#[test]
+#[cfg(unix)]
+fn buffered_short_reads_and_seeks() {
+    let (source, mut peer) = test_recording();
+    let cache = PlaybackBuffer::new(5, None).unwrap();
+    assert!(source.buffer.set(std::sync::Arc::new(cache)).is_ok());
+    peer.write_all(b"\0\0\0\x02ab\0\0\0\x03cde").unwrap();
+    source.offset.store(3, Ordering::Release);
+    let mut bytes = [0; 5];
+    assert_eq!(source.read_at_cursor(&mut bytes).unwrap(), 2);
+    assert_eq!(&bytes[..2], b"de");
+    assert_eq!(source.read_at_cursor(&mut bytes).unwrap(), 0);
+
+    peer.shutdown(Shutdown::Write).unwrap();
+    source.offset.store(0, Ordering::Release);
+    assert_eq!(source.read_at_cursor(&mut bytes).unwrap(), 5);
+    assert_eq!(&bytes, b"abcde");
+    source.offset.store(0, Ordering::Release);
+    source.cancel();
+    assert!(source.read_at_cursor(&mut bytes).is_err());
+}
+
+/// A private socket fixture supplies short, truncated and malformed replies without a server.
+#[test]
+#[cfg(unix)]
+fn bounded_reads_and_eof() {
+    let (source, mut peer) = test_recording();
     let mut buffer = [0; 5];
     peer.write_all(b"\0\0\0\x02ab\0\0\0\x03cde").unwrap();
     assert_eq!(source.read_at_cursor(&mut buffer).unwrap(), 2);
@@ -123,7 +154,7 @@ fn wait(session: &Session, stage: &str, accept: impl Fn(&Snapshot) -> bool) -> S
 }
 
 /// Verify forward and backward seeks, pause and stale generation handling.
-fn journey(session: &Session) {
+fn journey(session: &Session, buffered_wave: bool) {
     let view = wait(session, "play", |s| {
         s.network
             && s.state == SessionState::Playing
@@ -132,6 +163,14 @@ fn journey(session: &Session) {
     });
     assert_eq!(view.saved.paths.len(), 1);
     assert!(view.current.is_none());
+    // The test WAV contains 120 s of stereo PCM16. Wait for actual read-ahead,
+    // then require both directions to use the buffered bytes.
+    if buffered_wave {
+        wait(session, "read ahead", |_| {
+            MEDIA_BYTES.load(Ordering::Relaxed) >= 120 * 48000 * 4 + 44
+        });
+    }
+    let before = MEDIA_BYTES.load(Ordering::Relaxed);
     let revision = session.submit(Action::SetMix(true)).unwrap();
     let preview = wait(session, "reject preview transition", |s| {
         s.revision >= revision
@@ -167,6 +206,11 @@ fn journey(session: &Session) {
     wait(session, "resume", |s| {
         s.state == SessionState::Playing && s.position.is_some_and(|p| (9.1..10.5).contains(&p))
     });
+    if buffered_wave {
+        let extra = MEDIA_BYTES.load(Ordering::Relaxed) - before;
+        eprintln!("stage extra media bytes {extra}");
+        assert_eq!(extra, 0);
+    }
 }
 
 /// Decode to a bounded PCM sink in an owned fixture directory for external signal checks.
@@ -281,7 +325,37 @@ fn loopback() {
         index_import(Directory::new(&address, &user, &password).unwrap());
         return;
     }
-    let track = NetworkTrack::new(&address, &user, &password).expect("fixture selection");
+    let track = if is_jellyfin(&address) {
+        let root = Directory::new(&address, &user, &password).unwrap();
+        if case == "cancel_login" {
+            let cancel = std::sync::Arc::new(AtomicBool::new(false));
+            let observed = cancel.clone();
+            let worker = std::thread::spawn(move || root.list(&observed));
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(!worker.is_finished());
+            cancel.store(true, Ordering::Release);
+            let start = Instant::now();
+            assert!(worker.join().unwrap().is_err());
+            assert!(start.elapsed() < Duration::from_secs(2));
+            return;
+        }
+        if case == "reject" {
+            assert!(root.list(&AtomicBool::new(false)).is_err());
+            return;
+        }
+        let (music, rows) = jellyfin_songs(root);
+        if matches!(case.as_str(), "buffered_edges" | "preview_edges") {
+            buffered_edges(&music, &rows[0], case == "preview_edges");
+            return;
+        }
+        if case == "service_queue" {
+            service_queue(&music, &rows);
+            return;
+        }
+        music.catalog_preview(&rows[0], None).unwrap()
+    } else {
+        NetworkTrack::new(&address, &user, &password).expect("fixture selection")
+    };
     #[cfg(unix)]
     if case == "capture" {
         capture(track);
@@ -294,7 +368,16 @@ fn loopback() {
     wait(&session, "local selection", |s| s.tracks.len() == 1);
     session.submit(Action::OpenNetwork(track)).unwrap();
     match case.as_str() {
-        "journey" => journey(&session),
+        "journey" => {
+            journey(
+                &session,
+                is_jellyfin(&address) || path.ends_with("long.wav"),
+            );
+            if is_jellyfin(&address) {
+                let snapshot = session.snapshot();
+                assert_eq!(snapshot.catalog_preview.as_ref().unwrap().title, "A/B");
+            }
+        }
         "failure" => {
             wait(&session, "failure", |s| {
                 s.state == SessionState::Failed && !s.network
@@ -313,6 +396,7 @@ fn loopback() {
             s.revision >= revision && s.state == SessionState::Stopped && !s.network
         });
         assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(stopped.catalog_preview.is_none());
         assert_eq!(stopped.saved.paths.len(), 1);
         assert_eq!(stopped.saved.paths[0], std::path::Path::new("local.wav"));
         session
@@ -555,6 +639,19 @@ fn index_import(folder: Directory) {
         s.analysis_pending == 0 && s.state == SessionState::Playing
     });
     drop(session);
+    MEDIA_BYTES.store(0, Ordering::Relaxed);
+    let restored =
+        Session::start_with_analysis_cache(AudioOutput::Silent, Some(cache.path().join("cache")))
+            .unwrap();
+    restored.submit(Action::Restore(done.saved)).unwrap();
+    let offline = wait(&restored, "offline index", |s| {
+        s.tracks.len() == 2 && s.tracks[1].title == "Loopback – Heartbeat"
+    });
+    assert!(offline.tracks[1].search_text.contains("test album"));
+    assert_eq!(offline.tracks[1].duration_seconds, Some(12));
+    assert!(!offline.network && offline.reconnect.is_none());
+    assert_eq!(MEDIA_BYTES.load(Ordering::Relaxed), 0);
+    drop(restored);
     reimport_cached(&folder, cache.path().join("cache"));
 }
 
@@ -660,7 +757,9 @@ fn large_import(folder: Directory, overflow: bool) {
         })
         .unwrap();
     let full = wait(&session, "large import", |s| s.tracks.len() == 50_000);
-    assert_eq!(full.library_analysis.len(), 50_000);
+    assert_eq!(full.analysis_pending, 1);
+    assert_eq!(full.library_analysis.len(), 1);
+    assert!(full.library_analysis.contains_key(&full.tracks[0].id));
     assert!(full.current.is_none());
     session.submit(Action::CancelAllAnalysis).unwrap();
     wait(&session, "cancel analysis", |s| s.analysis_pending == 0);
@@ -886,5 +985,277 @@ fn network_edges(folder: Directory, verified: bool) {
                 && s.state == SessionState::Paused
                 && s.position.is_some_and(|p| (p - expected).abs() < 0.2)
         });
+    }
+}
+
+/// A service reference cannot change transports or inject an endpoint on restore.
+#[test]
+fn jellyfin_addresses_are_scoped() {
+    let name = "Song [0123456789abcdef0123456789abcdef].flac";
+    for scheme in ["jellyfin", "jellyfin+http"] {
+        let address = format!("{scheme}://nas");
+        assert!(Directory::new(&address, "", "").is_err());
+        let root = Directory::new(&address, "user", "password").unwrap();
+        assert!(root.play("song.flac").is_err());
+        assert!(root.play("song [../bad].flac").is_err());
+        assert!(root.child("redirect").is_err());
+        assert!(root.file(name).is_err());
+        let music = root
+            .child("Music [11111111111111111111111111111111]")
+            .unwrap();
+        let batch = music.file(name).unwrap();
+        assert!(valid_reference(&batch.paths[0]));
+        assert_eq!(crate::session::display_title(&batch.paths[0]), "Song");
+        assert_eq!(entry_label("smb://nas/", name), name);
+        let other = if scheme == "jellyfin" {
+            "jellyfin+http"
+        } else {
+            "jellyfin"
+        };
+        let path = format!("{other}://nas/Music [11111111111111111111111111111111]/{name}");
+        assert!(music.resolve(std::path::Path::new(&path)).is_err());
+    }
+}
+
+/// Import two distinct service IDs with the same title and stream one on the same login.
+fn jellyfin_songs(root: Directory) -> (Directory, Vec<catalog::Row>) {
+    let cancel = AtomicBool::new(false);
+    let views = root.music_views(&cancel).unwrap();
+    assert_eq!(views.len(), 1);
+    let music = &views[0];
+    let mut tracks = Vec::new();
+    music
+        .catalog_page(&catalog::Query::Songs, 0, &cancel, |update| {
+            if let catalog::Update::Page { rows, .. } = update {
+                tracks = rows;
+            }
+        })
+        .unwrap();
+    assert_eq!(tracks.len(), 2);
+    let names = tracks
+        .iter()
+        .map(|row| match &row.item {
+            catalog::Item::Song(name) => name.clone(),
+            _ => panic!("expected song"),
+        })
+        .collect::<Vec<_>>();
+    let batch = music.files(&names).unwrap();
+    assert_ne!(batch.paths[0], batch.paths[1]);
+    assert!(batch.paths.iter().all(|path| valid_reference(path)));
+    (music.clone(), tracks)
+}
+
+/// The API Play gesture must leave both tracks in Library and prepare independent decks.
+fn service_queue(music: &Directory, rows: &[catalog::Row]) {
+    use crate::session::{LibraryAnalysisStatus, MixStatus, RhythmStatus};
+    let cache = tempfile::tempdir().unwrap();
+    let profile = cache.path().join("cache");
+    let session =
+        Session::start_with_analysis_cache(AudioOutput::Silent, Some(profile.clone())).unwrap();
+    session
+        .submit(Action::Add(vec![
+            std::env::current_dir().unwrap().join("local.wav"),
+        ]))
+        .unwrap();
+    wait(&session, "existing local row", |s| s.tracks.len() == 1);
+    // Import one song twice, then play the missing and existing songs.
+    let catalog::Item::Song(name) = &rows[0].item else {
+        panic!("expected song")
+    };
+    for _ in 0..2 {
+        let revision = session
+            .submit(Action::ImportNetwork {
+                batch: music.files(&[name.clone(), name.clone()]).unwrap(),
+                replace: false,
+            })
+            .unwrap();
+        let added = wait(&session, "unique import", |s| s.revision >= revision);
+        assert_eq!(added.tracks.len(), 2);
+        assert_eq!(added.saved.paths[1], music.file(name).unwrap().paths[0]);
+    }
+    let play = |selected: usize| {
+        let batch = music.play_song(&rows[selected], None).unwrap();
+        assert!(batch.starts_playback());
+        assert_eq!(batch.song_count(), 1);
+        session
+            .submit(Action::ImportNetwork {
+                batch,
+                replace: false,
+            })
+            .unwrap()
+    };
+    let revision = play(1);
+    wait(&session, "service row selection", |s| {
+        s.revision >= revision && s.current == Some(2) && s.network
+    });
+    let revision = play(0);
+    let done = wait(&session, "service analysis", |s| {
+        s.revision >= revision
+            && s.current == Some(1)
+            && s.tracks.len() == 3
+            && s.tracks[1..].iter().all(|track| {
+                s.library_analysis.get(&track.id) == Some(&LibraryAnalysisStatus::Complete)
+            })
+            && matches!(&s.rhythm, RhythmStatus::Ready(report) if report.bpm_at(10.0).is_some())
+    });
+    assert!(done.can_next);
+    assert!(!done.tracks[0].network);
+    for track in &done.tracks[1..] {
+        assert!(track.network && track.lossless);
+        assert!(done.library_bpm.contains_key(&track.id));
+    }
+    session.submit(Action::SetMix(true)).unwrap();
+    let ready = wait(&session, "service mix", |s| {
+        matches!(s.mix_status, MixStatus::Ready | MixStatus::ReadyCrossfade)
+    });
+    session
+        .submit(Action::Seek {
+            generation: ready.generation,
+            seconds: ready.mix_region.unwrap().start - 0.4,
+        })
+        .unwrap();
+    let playing = wait(&session, "service overlap", |s| s.audible_next.is_some());
+    assert_eq!(playing.audible_next.unwrap().index, 2);
+    assert!(playing.next_rhythm.is_some());
+    session.submit(Action::Stop).unwrap();
+
+    // Playlist files carry references alone. Reuse this exact session for both occurrences.
+    let remote = done.saved.paths[1].clone();
+    let local = std::env::current_dir().unwrap().join("local.wav");
+    let selection = vec![remote.clone(), local, remote];
+    let revision = session
+        .submit(Action::Playlists(Some(selection.into())))
+        .unwrap();
+    let playlist = wait(&session, "temporary playlist", |s| s.revision >= revision);
+    assert_ne!(playlist.tracks[0].id, playlist.tracks[2].id);
+    session.submit(Action::SetMix(false)).unwrap();
+    session.submit(Action::SetPlaying(true)).unwrap();
+    wait(&session, "playlist network audio", |s| {
+        s.current == Some(0) && s.network && s.state == SessionState::Playing
+    });
+    session.submit(Action::Next).unwrap();
+    wait(&session, "playlist local audio", |s| {
+        s.current == Some(1) && !s.network && s.state == SessionState::Playing
+    });
+    session.submit(Action::Next).unwrap();
+    wait(&session, "playlist repeated audio", |s| {
+        s.current == Some(2) && s.network && s.state == SessionState::Playing
+    });
+    let revision = session.submit(Action::Playlists(None)).unwrap();
+    let library = wait(&session, "original Library", |s| s.revision >= revision);
+    assert_eq!(library.saved.paths, done.saved.paths);
+
+    // Replacement discards the old positions but still deduplicates incoming IDs.
+    let batch = music.files(&[name.clone(), name.clone()]).unwrap();
+    assert!(!batch.starts_playback());
+    let revision = session
+        .submit(Action::ImportNetwork {
+            batch,
+            replace: true,
+        })
+        .unwrap();
+    let replaced = wait(&session, "replace from Jellyfin", |s| {
+        s.revision >= revision
+    });
+    assert_eq!(replaced.saved.paths.as_ref(), &done.saved.paths[1..2]);
+    assert_eq!(replaced.state, SessionState::Stopped);
+    drop(session);
+
+    // Reopen without credentials: even a playlist made from offline rows must not contact the server.
+    let restored = Session::start_with_analysis_cache(AudioOutput::Silent, Some(profile)).unwrap();
+    restored.submit(Action::Restore(library.saved)).unwrap();
+    let offline = wait(&restored, "offline service labels", |s| {
+        s.tracks.len() == 3 && s.tracks[1].duration_seconds.is_some()
+    });
+    assert!(offline.tracks[1].network && offline.tracks[1].lossless);
+    let remote = offline.saved.paths[1].clone();
+    restored
+        .submit(Action::Playlists(Some(vec![remote.clone(), remote].into())))
+        .unwrap();
+    let list = wait(&restored, "offline service playlist", |s| {
+        s.tracks.len() == 2
+            && s.tracks
+                .iter()
+                .all(|track| track.duration_seconds.is_some())
+    });
+    assert_eq!(list.analysis_pending, 0);
+    assert!(!list.network);
+}
+
+/// Check the actual port sent to the helper for explicit and default Jellyfin origins.
+#[test]
+fn jellyfin_reader_ports() {
+    for (address, expected) in [
+        ("jellyfin+http://nas:80/", 80),
+        ("jellyfin+http://nas/", 80),
+        ("jellyfin+http://nas:8096/", 8096),
+        ("jellyfin://nas:8443/", 8443),
+        ("jellyfin://nas/", 443),
+        ("jellyfin://nas:8920/", 8920),
+    ] {
+        let request = NetworkTrack::request(address, "user", "fixture", "list").unwrap();
+        let packet: serde_json::Value = serde_json::from_slice(&request.request).unwrap();
+        assert_eq!(packet[2], expected);
+    }
+}
+
+/// An unstamped Jellyfin response can safely supply edges from its own complete bytes.
+fn buffered_edges(music: &Directory, song: &catalog::Row, preview: bool) {
+    use crate::session::EdgeStatus;
+    use resolibre_core::playback_edges::{EdgeAction, FadeMode, PlaybackEdges};
+
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    let settings = PlaybackEdges {
+        trim: true,
+        fade: FadeMode::Both,
+    };
+    session
+        .submit(Action::Edges(EdgeAction::Set(settings)))
+        .unwrap();
+    let open = if preview {
+        Action::OpenNetwork(music.catalog_preview(song, None).unwrap())
+    } else {
+        Action::ImportNetwork {
+            batch: music.play_song(song, None).unwrap(),
+            replace: false,
+        }
+    };
+    session.submit(open).unwrap();
+    let view = wait(&session, "buffered edges", |snapshot| {
+        snapshot.state == SessionState::Playing && snapshot.edge_status == EdgeStatus::Ready
+    });
+    assert_eq!(view.edges, settings);
+    assert!((view.trim_start - 1.95).abs() < 0.1);
+    assert!((view.trim_end.unwrap() - 10.05).abs() < 0.1);
+    session.submit(Action::SetPlaying(false)).unwrap();
+    wait(&session, "pause", |s| s.state == SessionState::Paused);
+    for (seconds, expected) in [(7., 7.), (0., 1.95)] {
+        let revision = session
+            .submit(Action::Seek {
+                generation: view.generation,
+                seconds,
+            })
+            .unwrap();
+        wait(&session, "buffered seek", |s| {
+            s.revision >= revision
+                && s.state == SessionState::Paused
+                && s.position
+                    .is_some_and(|value| (value - expected).abs() < 0.25)
+        });
+    }
+    if preview {
+        session
+            .submit(Action::Seek {
+                generation: view.generation,
+                seconds: 9.5,
+            })
+            .unwrap();
+        session.submit(Action::SetPlaying(true)).unwrap();
+        let stopped = wait(&session, "preview end", |s| {
+            s.state == SessionState::Stopped
+        });
+        assert_eq!(stopped.edge_status, EdgeStatus::Off);
+        assert_eq!(stopped.trim_start, 0.0);
+        assert!(stopped.trim_end.is_none());
     }
 }

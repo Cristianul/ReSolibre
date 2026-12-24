@@ -13,12 +13,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod mixing;
+mod playlists;
 
 struct Worker {
     shared: Arc<Shared>,
     output: AudioOutput,
     queue: Queue<PathBuf>,
     // Occurrence IDs survive reordering. No login is ever looked up by a filename alone.
+    library_logins: Vec<Option<crate::network::Directory>>,
     connections: std::collections::HashMap<u64, crate::network::Directory>,
     player: Option<LocalPlayer>,
     edges: super::edges::EdgeRuntime,
@@ -50,6 +52,7 @@ pub(super) fn run(
     let mut worker = Worker {
         shared,
         output,
+        library_logins: Vec::new(),
         connections: Default::default(),
         queue: Queue::with_seed(RandomState::new().hash_one("ReSolibre playback order")),
         player: None,
@@ -218,11 +221,16 @@ impl Worker {
             | Command::ToggleMute
             | Command::Volume(_)
             | Command::GlideVolume(_)
+            | Command::SetLibraryOrder(_)
             | Command::Equalizer(_) => {}
             _ => self.snapshot.reconnect = None,
         }
         self.snapshot.error = None;
+        let stopping = matches!(request.command, Command::Stop);
         let result = self.apply(request.command);
+        if stopping {
+            self.set_library_order(request.library_order);
+        }
         if let Err(error) = result {
             self.fail(error);
         }
@@ -320,16 +328,30 @@ impl Worker {
                     | Command::AnalyzeTrack { .. }
                     | Command::InspectTrack { .. }
             );
-        if preview_only
-            || (self.snapshot.network && matches!(command, Command::Scan { .. }))
-            || (self.previewing_network() && matches!(command, Command::Edges(_)))
-        {
+        if preview_only || (self.snapshot.network && matches!(command, Command::Scan { .. })) {
             self.snapshot.error = Some("Stop network playback to use this control".into());
             return Ok(());
         }
         self.prepare_mix_command(&command)
             .map_err(|error| error.to_string())?;
+        // Imports always belong to Library, never to the temporary playlist queue.
+        if self.snapshot.library.is_some()
+            && matches!(
+                command,
+                Command::Open(_)
+                    | Command::Add(_)
+                    | Command::ImportFolder { .. }
+                    | Command::ImportNetwork { .. }
+                    | Command::Replace(_)
+            )
+        {
+            self.prepare_mix_command(&Command::Stop)
+                .map_err(|error| error.to_string())?;
+            self.switch_playlists(None);
+        }
         match command {
+            Command::Playlists(paths) => self.switch_playlists(paths),
+            Command::SetLibraryOrder(order) => self.set_library_order(order),
             Command::SetMix(enabled) => {
                 self.snapshot.mix_enabled = enabled;
             }
@@ -387,6 +409,9 @@ impl Worker {
             Command::Restore(saved) => {
                 // Validated before submission; restoration never probes or opens media.
                 self.queue.append(saved.paths.to_vec());
+                for (entry, key) in self.queue.entries().iter().zip(saved.label_keys.iter()) {
+                    self.metadata.bind_key(entry.id, *key);
+                }
                 if let Some(index) = saved.current {
                     self.queue.select(index);
                 }
@@ -406,6 +431,9 @@ impl Worker {
             }
             Command::OpenNetwork(track) => self.open_network(track, None, false)?,
             Command::ImportNetwork { batch, replace } => {
+                if crate::network::is_jellyfin(batch.folder.address()) {
+                    return self.import_jellyfin(batch, replace);
+                }
                 if replace {
                     self.replace_paths(batch.paths);
                 } else {
@@ -432,12 +460,22 @@ impl Worker {
                     self.open_current(false)?;
                 }
             }
-            Command::ImportFolder(paths) => {
-                let first = self.queue.entries().len();
-                self.add_paths(paths, false)?;
-                // A rejected append leaves this slice empty. Existing tracks keep their analysis.
+            Command::ImportFolder { paths, replace } => {
+                let first = if replace {
+                    0
+                } else {
+                    self.queue.entries().len()
+                };
+                if replace {
+                    self.replace_paths(paths);
+                } else {
+                    self.add_paths(paths, false)?;
+                }
+                if self.snapshot.error.is_some() {
+                    return Ok(());
+                }
                 for entry in &self.queue.entries()[first..] {
-                    self.analysis.index_import(entry.id, &mut self.snapshot);
+                    self.analysis.defer_import(entry.id, &self.snapshot);
                 }
             }
             Command::Open(paths) => self.add_paths(paths, true)?,
@@ -654,7 +692,13 @@ impl Worker {
 
     /// Commits validated replacement before releasing audio; rejected input preserves playback.
     fn replace_paths(&mut self, paths: Vec<PathBuf>) {
-        if !self.queue.replace(paths) {
+        self.replace_selection(paths, Some(0));
+    }
+
+    /// Playlist switches can restore an empty or unselected Library.
+    fn replace_selection(&mut self, paths: Vec<PathBuf>, current: Option<usize>) {
+        let empty = paths.is_empty();
+        if !self.queue.replace_selection(paths, current) {
             self.snapshot.error = Some("Cannot replace the track list with this selection".into());
             return;
         }
@@ -672,7 +716,11 @@ impl Worker {
         self.snapshot.position = Some(0.0);
         self.snapshot.duration = None;
         self.snapshot.seekable = false;
-        self.snapshot.state = SessionState::Stopped;
+        self.snapshot.state = if empty {
+            SessionState::Idle
+        } else {
+            SessionState::Stopped
+        };
         self.refresh_queue();
     }
 
@@ -693,6 +741,8 @@ impl Worker {
             .entries()
             .iter()
             .map(|entry| TrackLabel {
+                network: crate::network::is_remote(&entry.source),
+                lossless: self.metadata.lossless(entry.id),
                 id: entry.id,
                 title: self.metadata.title(entry.id, &entry.source),
                 search_text: self.metadata.search_text(entry.id, &entry.source),
@@ -700,6 +750,8 @@ impl Worker {
             })
             .collect::<Vec<_>>()
             .into();
+        self.snapshot.rebuild_playback_order();
+        self.sync_playback_order();
         self.snapshot.current = if self.snapshot.network && self.snapshot.current.is_none() {
             None
         } else {
@@ -801,6 +853,7 @@ impl Worker {
         let id = index.map(|i| self.queue.entries()[i].id);
         self.metadata.select(id, &mut self.snapshot);
         self.metadata.reload(&mut self.snapshot);
+        self.snapshot.catalog_preview = track.preview.clone();
         self.snapshot.network = true;
         self.snapshot.current = index;
         self.snapshot.generation += 1;
@@ -835,6 +888,9 @@ impl Worker {
         if !self.snapshot.network {
             return;
         }
+        if self.snapshot.catalog_preview.take().is_some() {
+            self.snapshot.cover_revision += 1;
+        }
         self.snapshot.network = false;
         self.snapshot.generation += 1;
         self.snapshot.current = self.queue.current();
@@ -846,8 +902,68 @@ impl Worker {
             .select(self.queue.current_id(), &mut self.snapshot);
     }
 
+    /// Match at commit time, so concurrent imports and partial page overlap cannot add duplicates.
+    fn import_jellyfin(
+        &mut self,
+        batch: crate::network::NetworkImport,
+        replace: bool,
+    ) -> Result<(), String> {
+        let folder = batch.folder;
+        let mut positions = std::collections::HashMap::new();
+        let mut renew = false;
+        // Replacement deduplicates within the batch only. Old positions will disappear.
+        let existing = if replace {
+            &[][..]
+        } else {
+            self.queue.entries()
+        };
+        for (index, entry) in existing.iter().enumerate() {
+            let Some(id) = folder.song_id(&entry.source) else {
+                continue;
+            };
+            if let Some(active) = self.connections.get(&entry.id) {
+                if !active.same_user(&folder) {
+                    continue;
+                }
+                renew |= !active.same_session(&folder) && folder.contains(&entry.source);
+            }
+            positions.entry(id).or_insert(index);
+        }
+
+        let first = existing.len();
+        let mut additions = Vec::new();
+        let mut selected = None;
+        for path in batch.paths {
+            let id = folder.song_id(&path).ok_or("Invalid Jellyfin song")?;
+            let position = positions.entry(id).or_insert_with(|| {
+                additions.push(path);
+                first + additions.len() - 1
+            });
+            if batch.start.is_some() {
+                selected = Some(*position);
+            }
+        }
+
+        if replace {
+            self.replace_paths(additions);
+        } else if !additions.is_empty() {
+            self.add_paths(additions, false)?;
+        }
+        if self.snapshot.error.is_some() {
+            return Ok(());
+        }
+        self.bind_folder(folder, renew);
+        if let (Some(preview), Some(index)) = (batch.start, selected) {
+            self.select(index, false)?;
+            self.snapshot.catalog_preview = Some(preview);
+            self.snapshot.cover_revision += 1;
+        }
+        Ok(())
+    }
+
     /// Reuse a confirmed folder for offline descendants, preserving every live account.
     fn bind_folder(&mut self, folder: crate::network::Directory, renew: bool) {
+        let mut changed_account = false;
         for entry in self.queue.entries() {
             if !folder.contains(&entry.source) {
                 continue;
@@ -857,10 +973,19 @@ impl Worker {
             {
                 continue;
             }
+            changed_account |= self
+                .metadata
+                .bind_key(entry.id, folder.label_key(&entry.source));
             self.connections.insert(entry.id, folder.clone());
             self.metadata.queue_network(entry.id);
-            self.analysis.index_import(entry.id, &mut self.snapshot);
+            self.analysis.defer_import(entry.id, &self.snapshot);
         }
+        if changed_account {
+            self.refresh_queue();
+        } else {
+            self.metadata.publish_keys(&self.queue, &mut self.snapshot);
+        }
+        self.share_library_keys();
     }
 
     /// Loads the core's already-selected target without recording navigation twice.
@@ -995,11 +1120,11 @@ impl Worker {
             && !self.rhythm.busy()
             && !rhythm_priority
             && !mixing_audibly;
-        if ready && available && self.snapshot.mix_enabled {
+        if ready && available {
             self.analysis
                 .prioritize_next(&self.queue, &mut self.snapshot);
         }
-        let analysis_player = if local_ready && available {
+        let analysis_player = if ready && available {
             self.player.as_mut()
         } else {
             None
@@ -1014,6 +1139,7 @@ impl Worker {
         if let Some((id, details)) = self.analysis.take_metadata() {
             self.metadata
                 .network_details(&self.queue, &mut self.snapshot, id, details);
+            self.sync_playback_order();
         }
         if let Some((id, duration)) = self.analysis.take_completed() {
             self.metadata
@@ -1035,6 +1161,29 @@ impl Worker {
             // No local cover job will finish for an offline, cancelled or failed remote row.
             self.snapshot.cover_pending = false;
             self.snapshot.cover_revision += 1;
+        }
+    }
+
+    /// Change traversal without reopening audio or altering the saved source sequence.
+    fn set_library_order(&mut self, order: super::LibraryOrder) {
+        if self.snapshot.library_order == order {
+            return;
+        }
+        self.snapshot.library_order = order;
+        self.snapshot.rebuild_playback_order();
+        self.snapshot.queue_revision += 1;
+        self.sync_playback_order();
+    }
+
+    /// Apply label changes before natural EOF, lookahead and navigation use the queue.
+    fn sync_playback_order(&mut self) {
+        if !self
+            .queue
+            .set_playback_order(self.snapshot.playback_order.clone())
+        {
+            eprintln!("warn: invalid Library order, using manual playback order");
+            self.snapshot.playback_order = None;
+            self.queue.set_playback_order(None);
         }
     }
 
@@ -1069,6 +1218,13 @@ impl Worker {
             self.metadata
                 .tick_network(&self.queue, &mut self.snapshot, &self.connections);
             self.metadata.tick(&self.queue, &mut self.snapshot);
+            self.sync_playback_order();
+            for id in self.metadata.take_network_misses() {
+                if self.connections.contains_key(&id) {
+                    self.metadata.queue_network(id);
+                    self.analysis.defer_import(id, &self.snapshot);
+                }
+            }
         }
         // Continue gain intent while idle/paused/loading; no UI timer or command flood.
         let volume_elapsed = self.volume_tick.elapsed();
@@ -1089,11 +1245,7 @@ impl Worker {
             }
             Some(PlaybackEvent::Ended) => {
                 if self.snapshot.network && self.snapshot.current.is_none() {
-                    self.player = None;
-                    self.loaded = false;
-                    self.snapshot.seekable = false;
-                    self.leave_network();
-                    self.snapshot.state = SessionState::Stopped;
+                    self.stop_transport();
                     return Ok(());
                 }
                 if self.promote_mix()? {
@@ -1157,11 +1309,14 @@ impl Worker {
             return Ok(());
         }
         self.audio_wait_started = None;
-        if !self.snapshot.network {
+        if !self.snapshot.network || self.snapshot.current.is_none() {
             self.edges.prepare(player, &mut self.snapshot)?;
-        } else if self.snapshot.current.is_some() {
-            self.edges
-                .prepare_network(player, &mut self.snapshot, self.analysis.network_edges)?;
+        } else {
+            self.edges.prepare_network(
+                player,
+                &mut self.snapshot,
+                self.analysis.network_edges.as_ref(),
+            )?;
         }
         if player.equalizer_rate() == 0 {
             // Initial TRIM or an excluded live edge sought; wait for its replacement graph.

@@ -1,8 +1,7 @@
 # Library and playlists target
 
-Status: catalog/named playlists planned. [Local session restore](../features/session-persistence.md) exists.
-Reevaluate native/service playlists and M3U after Jellyfin browse/play; implement
-only if needed then, otherwise defer further. They do not gate Jellyfin or SMB.
+Status: catalog planned. [Local session restore](../features/session-persistence.md) exists.
+Jellyfin playlist browsing is read-only. [Desktop playlists](../features/named-playlists.md) use M3U8.
 Cross-source matching and service synchronization remain later work.
 [Sources](library-and-sources.md) owns access and original-file protection.
 
@@ -57,9 +56,9 @@ missing covers, corrupt files and optional integrity verification. Distinguish
 byte-identical duplicates from acoustic or metadata candidates. These are read-only
 reports; never auto-delete, merge, overwrite or retag originals.
 
-## Local queue imports
+## Library imports
 
-[Drop policy](local-file-import.md) covers local Add/Replace and folder expansion.
+[Import policy](local-file-import.md) covers Add and Replace all across sources.
 Catalog scans and saved named playlists remain separate.
 
 ## Native playlists and M3U
@@ -68,9 +67,11 @@ Native playlists are local persistent application data, usable without servers o
 accounts. Preserve ordering, repeated track occurrences and unresolved references
 across restarts. Users may explicitly remove missing entries. Queue state and a
 saved playlist are separate concepts. Changes
-are transactional; source disconnection does not erase entries.
+are transactional. Source disconnection does not erase entries.
+A persistent lock allows playback while blocking edits and deletion in the app.
+Confirmed deletion removes only the unlocked playlist file and preserves music.
 
-Investigate a small M3U/M3U8 import/export slice alongside native playlists, including
+Extend interoperability with third-party playlists, including
 classic Winamp paths and EXTINF metadata. This is a desired interoperability feature,
 not a reason to delay native persistence for obscure dialects. Prefer UTF-8 M3U8;
 define legacy encoding/path handling and report unsupported entries without silent
@@ -81,12 +82,11 @@ Export is an explicit user-chosen write, separate from scans/import and never an
 implicit sidecar beside music. Confirm replacement of an existing export. Export
 only usable references, never credentials or authentication tokens. Report entries
 that cannot be represented portably; another device need not have the same paths.
-Mixed-source references are a future capability, not a promise that every external
-player can resolve them. Smart playlists and native history/undo follow.
+Mixed-source references may require ReSolibre. Smart playlists and native history/undo follow.
 
-## Service playlists, if needed after Jellyfin
+## Service playlists
 
-When service playlist support is needed, display Jellyfin/Navidrome existing
+[Jellyfin](../features/jellyfin.md) browses playlists read-only. Display existing service
 playlists with origin labels, without conversion for browsing/playback. Import as
 Native creates an independent local copy retaining origin references; it never
 overwrites the remote list or implicitly downloads audio. Local playlist ownership

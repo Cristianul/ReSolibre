@@ -283,3 +283,237 @@ fn cache_menu_preserves_imported_music_and_settings() {
     );
     close(&window, &controller);
 }
+
+/// Drive real playlist actions, preserve repeats across sources and restart into Library.
+#[test]
+fn mixed_playlists_are_ordered_and_leave_library_intact() {
+    use crate::PlaylistAction::*;
+    i_slint_backend_testing::init_no_event_loop();
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path().to_path_buf();
+    let (window, controller) = open(directory.clone());
+    let settle = || {
+        wait(&window, &controller, |c| {
+            !c.restoring() && !c.playlists.busy() && c.snapshot().revision >= c.expected_revision
+        })
+    };
+    settle();
+    let paths = vec![
+        directory.join("mélodie.flac"),
+        PathBuf::from("smb://nas/share/song.mp3"),
+        // The picker records the effective port. Portless session rows belong to legacy servers.
+        PathBuf::from(
+            "jellyfin://nas:443/Music [11111111111111111111111111111111]/Track [22222222222222222222222222222222].wav",
+        ),
+    ];
+    controller
+        .borrow_mut()
+        .submit(&window, Command::Add(paths.clone()));
+    settle();
+    let tracks = window.get_tracks();
+    let request = |action, name: &str, indexes: &[usize]| {
+        let ids = indexes
+            .iter()
+            .map(|&i| tracks.row_data(i).unwrap().id)
+            .collect::<Vec<_>>();
+        window.invoke_playlist_request(action, name.into(), ModelRc::new(VecModel::from(ids)));
+        settle();
+    };
+    request(Refresh, "", &[]);
+    let custom = tempfile::tempdir().unwrap();
+    request(Folder, custom.path().to_str().unwrap(), &[]);
+    request(Create, "Custom", &[0]);
+    assert!(custom.path().join("Custom.m3u8").exists());
+    request(Folder, "", &[]);
+    assert_eq!(window.get_playlists().row_count(), 0);
+    request(Create, "A", &[2, 0]);
+    request(Append, "A", &[1]);
+    request(Create, "B", &[1]);
+    request(Refresh, "", &[0, 1]);
+    let lists = window.get_playlists();
+    assert_eq!(
+        lists.row_data(0).unwrap().membership,
+        crate::PlaylistMembership::Complete
+    );
+    assert_eq!(
+        lists.row_data(1).unwrap().membership,
+        crate::PlaylistMembership::Partial
+    );
+    request(Append, "B", &[0, 1]);
+    request(Refresh, "", &[0]);
+    request(Remove, "B", &[1]);
+    assert!(window.get_playlists_status().contains("Selection changed"));
+    request(Remove, "B", &[0]);
+    request(Refresh, "", &[0]);
+    assert_eq!(
+        window.get_playlists().row_data(1).unwrap().membership,
+        crate::PlaylistMembership::Absent
+    );
+    request(Refresh, "", &[]);
+    assert_eq!(
+        window.get_playlists().row_count(),
+        2,
+        "{}",
+        window.get_playlists_status()
+    );
+    request(Toggle, "B", &[]);
+    request(Toggle, "A", &[]);
+    request(Apply, "", &[]);
+    let active = controller.borrow().snapshot();
+    assert_eq!(
+        active.saved.paths.as_ref(),
+        &[
+            paths[1].clone(),
+            paths[0].clone(),
+            paths[2].clone(),
+            paths[1].clone()
+        ]
+    );
+    assert_ne!(active.tracks[0].id, active.tracks[3].id);
+    request(Toggle, "A", &[]);
+    request(Toggle, "B", &[]);
+    request(Apply, "", &[]);
+    assert_eq!(controller.borrow().snapshot().saved.paths.as_ref(), paths);
+    assert_eq!(controller.borrow().snapshot().saved.current, None);
+    request(Toggle, "B", &[]);
+    request(Apply, "", &[]);
+    assert_eq!(controller.borrow().snapshot().tracks.len(), 1);
+    close(&window, &controller);
+    drop(controller);
+    drop(window);
+    let (window, controller) = open(directory.clone());
+    wait(&window, &controller, |c| {
+        !c.restoring() && c.snapshot().revision >= c.expected_revision
+    });
+    assert_eq!(controller.borrow().snapshot().saved.paths.as_ref(), paths);
+    close(&window, &controller);
+    drop(controller);
+    drop(window);
+}
+
+/// Locking leaves playback available. Deleting each active list restores only surviving sources.
+#[test]
+fn playlist_management_preserves_music_and_library() {
+    use crate::PlaylistAction::*;
+    i_slint_backend_testing::init_no_event_loop();
+    let profile = tempfile::tempdir().unwrap();
+    let directory = profile.path().to_path_buf();
+    let first = directory.join("first.mp3");
+    let second = directory.join("second.mp3");
+    std::fs::write(&first, b"unchanged").unwrap();
+    let (window, controller) = open(directory.clone());
+    let settle = || {
+        wait(&window, &controller, |c| {
+            !c.restoring() && !c.playlists.busy() && c.snapshot().revision >= c.expected_revision
+        })
+    };
+    settle();
+    let library = vec![first.clone(), second.clone()];
+    controller
+        .borrow_mut()
+        .submit(&window, Command::Add(library.clone()));
+    settle();
+    let tracks = window.get_tracks();
+    let request = |action, name: &str, index: Option<usize>| {
+        let ids = index
+            .into_iter()
+            .map(|i| tracks.row_data(i).unwrap().id)
+            .collect::<Vec<_>>();
+        window.invoke_playlist_request(action, name.into(), ModelRc::new(VecModel::from(ids)));
+        settle();
+    };
+    request(Refresh, "", None);
+    request(Create, "First", Some(0));
+    request(Create, "Second", Some(1));
+    request(Toggle, "Second", None);
+    request(Lock, "First", None);
+    assert!(window.get_playlists().row_data(0).unwrap().locked);
+    assert_eq!(window.get_playlists().row_data(1).unwrap().position, 1);
+    request(Delete, "First", None);
+    assert!(window.get_playlists_status().contains("locked"));
+    request(Append, "First", Some(1));
+    assert!(window.get_playlists_status().contains("locked"));
+    request(Toggle, "First", None);
+    request(Apply, "", None);
+    assert_eq!(
+        controller.borrow().snapshot().saved.paths.as_ref(),
+        &[second.clone(), first.clone()]
+    );
+    request(Unlock, "First", None);
+    request(Delete, "First", None);
+    assert_eq!(
+        controller.borrow().snapshot().saved.paths.as_ref(),
+        &[second]
+    );
+    assert_eq!(window.get_playlists_label(), "Second");
+    request(Delete, "Second", None);
+    assert_eq!(window.get_playlists().row_count(), 0);
+    assert!(window.get_playlists_label().is_empty());
+    assert_eq!(controller.borrow().snapshot().saved.paths.as_ref(), library);
+    assert_eq!(std::fs::read(first).unwrap(), b"unchanged");
+    close(&window, &controller);
+}
+
+/// A sort click restores both rows and navigation. Search stays independent.
+#[test]
+fn library_sort_survives_restart_and_can_return_to_queue_order() {
+    use crate::LibraryOrder;
+    use crate::ui_tests::click;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let directory = std::env::temp_dir().join(format!("resolibre-sort-ui-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let paths = vec![directory.join("Zulu.flac"), directory.join("Alpha.flac")];
+
+    for pass in 0..3 {
+        let (window, controller) = open(directory.clone());
+        wait(&window, &controller, |c| !c.restoring());
+        if pass == 0 {
+            controller
+                .borrow_mut()
+                .submit(&window, Command::Add(paths.clone()));
+        }
+        wait(&window, &controller, |c| {
+            c.session.snapshot().tracks.len() == 2
+        });
+        let host = crate::playlist_window::connect(&window, Default::default(), Default::default());
+        window.invoke_show_library();
+        let library = host.borrow().test_window();
+        let expected = if pass == 1 {
+            LibraryOrder::TitleAscending
+        } else {
+            LibraryOrder::Queue
+        };
+        assert_eq!(library.get_sort_order(), expected);
+        let snapshot = controller.borrow().session.snapshot();
+        assert_eq!(snapshot.library_order, expected.into());
+        assert_eq!(
+            snapshot.playback_order,
+            snapshot.library_order.indices(&snapshot.tracks)
+        );
+        assert!(library.get_search_query().is_empty());
+        let first = library.get_visible_tracks().row_data(0).unwrap();
+        let index = usize::from(pass == 1);
+        assert_eq!(first.id, window.get_tracks().row_data(index).unwrap().id);
+        assert_eq!(first.number, "1");
+        assert_eq!(
+            controller.borrow().session.snapshot().saved.paths.as_ref(),
+            paths.as_slice()
+        );
+        assert!(!window.get_playing());
+
+        if pass == 0 {
+            library.set_search_query("alpha".into());
+            click(&library, "Sort library");
+            click(&library, "Title A–Z");
+            assert_eq!(window.get_library_order(), LibraryOrder::TitleAscending);
+        } else if pass == 1 {
+            click(&library, "Sort library");
+            click(&library, "Queue order");
+            assert_eq!(window.get_library_order(), LibraryOrder::Queue);
+        }
+        host.borrow_mut().close();
+        close(&window, &controller);
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}

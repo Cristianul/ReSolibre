@@ -1,6 +1,7 @@
 //! Strict versioned local-session format. Platform-tagged paths retain native units, not display labels.
 
 use super::StoredSession;
+use crate::LibraryOrder;
 use crate::interface_state::InterfaceState;
 use crate::path_encoding;
 use resolibre_audio::session::SavedSession;
@@ -11,9 +12,17 @@ use resolibre_core::session::Volume;
 use std::path::PathBuf;
 
 pub(super) const MAX_BYTES: u64 = (path_encoding::MAX_SELECTION_BYTES
-    + MAX_QUEUE_ITEMS * 4
-    + 135
+    + MAX_QUEUE_ITEMS * (4 + 32)
+    + 137
     + if cfg!(windows) { 8 } else { 0 }) as u64;
+#[cfg(unix)]
+const SORTED_MAGIC: &[u8] = b"ReSolibre-Session-7\n";
+#[cfg(windows)]
+const SORTED_MAGIC: &[u8] = b"ReSolibre-Windows-Session-7\n";
+#[cfg(unix)]
+const SCOPED_MAGIC: &[u8] = b"ReSolibre-Session-6\n";
+#[cfg(windows)]
+const SCOPED_MAGIC: &[u8] = b"ReSolibre-Windows-Session-6\n";
 #[cfg(unix)]
 const MAGIC: &[u8] = b"ReSolibre-Session-5\n";
 #[cfg(windows)]
@@ -40,7 +49,23 @@ const INVALID: &str = "Invalid saved session; previous file preserved";
 pub(super) fn encode(stored: &StoredSession) -> Result<Vec<u8>, &'static str> {
     let saved = &stored.audio;
     saved.validate()?;
-    let mut bytes = MAGIC.to_vec();
+    // Keep queue-order profiles in their existing format. V7 adds a stable sort
+    // code and an explicit flag for the optional per-occurrence label keys.
+    let order = match stored.interface.library_order {
+        LibraryOrder::Queue => None,
+        LibraryOrder::ArtistAscending => Some(1),
+        LibraryOrder::ArtistDescending => Some(2),
+        LibraryOrder::TitleAscending => Some(3),
+        LibraryOrder::TitleDescending => Some(4),
+    };
+    let mut bytes = if order.is_some() {
+        SORTED_MAGIC
+    } else if saved.label_keys.is_empty() {
+        MAGIC
+    } else {
+        SCOPED_MAGIC
+    }
+    .to_vec();
     bytes.extend(saved.volume.percent().to_le_bytes());
     bytes.push(u8::from(saved.equalizer.enabled()));
     bytes.extend(saved.equalizer.preamp().to_le_bytes());
@@ -79,13 +104,22 @@ pub(super) fn encode(stored: &StoredSession) -> Result<Vec<u8>, &'static str> {
     bytes.push(u8::from(saved.mix_enabled));
     bytes.push(u8::from(stored.interface.close_to_tray));
     bytes.push(u8::from(stored.interface.share_media));
+    if let Some(code) = order {
+        bytes.push(code);
+        bytes.push(u8::from(!saved.label_keys.is_empty()));
+    }
+    for key in saved.label_keys.iter() {
+        bytes.extend(key);
+    }
     Ok(bytes)
 }
 
 /// Rejects truncation, unknown versions, extra data and invalid values before restoring any state.
 pub(super) fn decode(bytes: &[u8]) -> Result<StoredSession, &'static str> {
+    let sorted = bytes.starts_with(SORTED_MAGIC);
+    let modern = sorted || bytes.starts_with(SCOPED_MAGIC) || bytes.starts_with(MAGIC);
     if bytes.len() as u64 > MAX_BYTES
-        || !(bytes.starts_with(MAGIC)
+        || !(modern
             || bytes.starts_with(V4_MAGIC)
             || bytes.starts_with(V3_MAGIC)
             || bytes.starts_with(V2_MAGIC)
@@ -138,7 +172,13 @@ pub(super) fn decode(bytes: &[u8]) -> Result<StoredSession, &'static str> {
             return Err(INVALID);
         }
         let path = path_encoding::decode(reader.take(length)?).ok_or(INVALID)?;
-        paths.push(PathBuf::from(path));
+        let legacy = path
+            .to_str()
+            .and_then(crate::picker::music::history::legacy_jellyfin_address);
+        paths.push(match legacy {
+            Some(address) => PathBuf::from(address),
+            None => PathBuf::from(path),
+        });
     }
     let edges = if bytes.starts_with(LEGACY_MAGIC) {
         PlaybackEdges::default()
@@ -153,31 +193,52 @@ pub(super) fn decode(bytes: &[u8]) -> Result<StoredSession, &'static str> {
         };
         PlaybackEdges { trim, fade }
     };
-    let mut interface =
-        if bytes.starts_with(MAGIC) || bytes.starts_with(V4_MAGIC) || bytes.starts_with(V3_MAGIC) {
-            InterfaceState {
-                spectrum: reader.boolean()?,
-                equalizer_visible: reader.boolean()?,
-                library_visible: reader.boolean()?,
-                ..InterfaceState::default()
-            }
-        } else {
-            InterfaceState::default()
-        };
-    let mix_enabled = if bytes.starts_with(MAGIC) || bytes.starts_with(V4_MAGIC) {
+    let mut interface = if modern || bytes.starts_with(V4_MAGIC) || bytes.starts_with(V3_MAGIC) {
+        InterfaceState {
+            spectrum: reader.boolean()?,
+            equalizer_visible: reader.boolean()?,
+            library_visible: reader.boolean()?,
+            ..InterfaceState::default()
+        }
+    } else {
+        InterfaceState::default()
+    };
+    let mix_enabled = if modern || bytes.starts_with(V4_MAGIC) {
         reader.boolean()?
     } else {
         false
     };
-    if bytes.starts_with(MAGIC) {
+    if modern {
         interface.close_to_tray = reader.boolean()?;
         interface.share_media = reader.boolean()?;
+    }
+    let scoped = if sorted {
+        interface.library_order = match reader.take(1)?[0] {
+            1 => LibraryOrder::ArtistAscending,
+            2 => LibraryOrder::ArtistDescending,
+            3 => LibraryOrder::TitleAscending,
+            4 => LibraryOrder::TitleDescending,
+            _ => return Err(INVALID),
+        };
+        reader.boolean()?
+    } else {
+        bytes.starts_with(SCOPED_MAGIC)
+    };
+    let mut label_keys = Vec::new();
+    if scoped {
+        if sorted && count == 0 {
+            return Err(INVALID);
+        }
+        for _ in 0..count {
+            label_keys.push(reader.take(32)?.try_into().map_err(|_| INVALID)?);
+        }
     }
     if !reader.remaining.is_empty() {
         return Err(INVALID);
     }
     let saved = SavedSession {
         paths: paths.into(),
+        label_keys: label_keys.into(),
         current,
         volume,
         equalizer,

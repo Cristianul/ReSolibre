@@ -1,0 +1,167 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { TextField } from "text-field.slint";
+import { ActionButton } from "controls.slint";
+
+export enum PlaylistMembership { absent, partial, complete, unavailable }
+export struct NamedPlaylist { name: string, position: int, membership: PlaylistMembership, locked: bool }
+export enum PlaylistAction { refresh, toggle, apply, clear, create, append, remove, folder, open-folder, lock, unlock, delete }
+
+component MenuButton inherits ActionButton {
+    compact: true; show-icon: false; label: self.caption;
+}
+
+// The controller owns the check order. Apply switches the queue once for the entire selection.
+export component PlaylistMenu inherits FocusScope {
+    in property <[NamedPlaylist]> lists;
+    in property <string> location;
+    in property <string> status;
+    in property <bool> busy;
+    in property <bool> adding;
+    private property <bool> folder;
+    private property <bool> creating;
+    private property <string> draft;
+    private property <string> removing;
+    private property <string> deleting;
+    private property <string> context-name;
+    private property <bool> context-locked;
+    private property <length> context-x;
+    private property <length> context-y;
+    private property <bool> choosing: !root.folder && !root.creating && root.removing == "" && root.deleting == "";
+    callback request(PlaylistAction, string);
+    callback dismiss();
+    init => { root.focus(); }
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            if root.context-name != "" { root.context-name = ""; }
+            else if root.deleting != "" { root.deleting = ""; }
+            else { root.dismiss(); }
+            return accept;
+        }
+        return reject;
+    }
+    TouchArea { clicked => { root.dismiss(); } }
+    Rectangle {
+        x: 10px; y: 2px; width: parent.width - 20px; height: min(parent.height - 10px, 360px);
+        background: Theme.inset; border-color: Theme.edge; border-width: 1px; border-radius: 6px;
+        TouchArea {}
+        VerticalLayout {
+            padding: 8px; spacing: 5px;
+            HorizontalLayout {
+                height: 30px; spacing: 5px;
+                Text {
+                    text: root.deleting != "" ? @tr("Delete playlist?") : root.removing != "" ? @tr("Remove from playlist?") : root.folder ? @tr("Playlist folder") : root.creating ? @tr("New playlist") : root.adding ? @tr("Add to playlist") : @tr("Select playlists");
+                    color: Theme.text; vertical-alignment: center; overflow: elide;
+                }
+                if !root.adding && root.choosing: MenuButton {
+                    width: 76px; caption: @tr("Folder"); enabled: !root.busy;
+                    clicked => { root.draft = root.location; root.folder = true; }
+                }
+                MenuButton { width: 58px; caption: @tr("Close"); clicked => { root.dismiss(); } }
+            }
+            if root.folder || root.creating: VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: root.folder ? @tr("Existing folder · leave blank for default. Files stay in place.") : @tr("Saved as .m3u8");
+                    color: Theme.muted; wrap: word-wrap; font-size: 12px;
+                }
+                TextField {
+                    height: 32px; text <=> root.draft; autofocus: true; enabled: !root.busy;
+                    placeholder: root.folder ? @tr("Default folder") : @tr("Playlist name"); label: self.placeholder;
+                    accepted => { root.request(root.folder ? PlaylistAction.folder : PlaylistAction.create, root.draft); }
+                    dismissed => { root.dismiss(); }
+                }
+                HorizontalLayout {
+                    height: 30px; spacing: 5px;
+                    MenuButton { caption: @tr("Back"); enabled: !root.busy; clicked => { root.folder = false; root.creating = false; } }
+                    if root.folder: MenuButton { caption: @tr("Open folder"); enabled: !root.busy; clicked => { root.request(PlaylistAction.open-folder, ""); } }
+                    MenuButton {
+                        caption: root.folder ? @tr("Use folder") : @tr("Create"); enabled: !root.busy;
+                        clicked => { root.request(root.folder ? PlaylistAction.folder : PlaylistAction.create, root.draft); }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+            if root.removing != "" || root.deleting != "": VerticalLayout {
+                spacing: 5px;
+                Text { text: root.deleting != "" ? root.deleting : root.removing; color: Theme.accent; overflow: elide; }
+                Text {
+                    text: root.deleting != "" ? @tr("Delete the .m3u8 file? Your music files will stay in place.") : @tr("Remove all copies of the selected tracks from this playlist?");
+                    color: Theme.text; wrap: word-wrap; font-size: 12px;
+                }
+                HorizontalLayout {
+                    height: 32px; spacing: 5px;
+                    MenuButton { caption: @tr("Cancel"); enabled: !root.busy; clicked => { root.removing = ""; root.deleting = ""; } }
+                    if root.deleting != "": MenuButton {
+                        caption: @tr("Delete"); label: @tr("Confirm delete playlist"); enabled: !root.busy;
+                        clicked => { root.request(PlaylistAction.delete, root.deleting); root.deleting = ""; }
+                    }
+                    if root.removing != "": MenuButton { caption: @tr("Remove"); enabled: !root.busy; clicked => { root.request(PlaylistAction.remove, root.removing); } }
+                }
+            }
+            if root.choosing: ListView {
+                vertical-stretch: 1;
+                for item in root.lists: MenuButton {
+                    height: 32px; align-left: true;
+                    show-icon: item.locked; icon: @image-url("../assets/lock.svg");
+                    label: item.locked ? @tr("{} (locked)", self.caption) : self.caption;
+                    active: root.adding ? item.membership == PlaylistMembership.complete : item.position > 0;
+                    caption: (!root.adding ? (item.position > 0 ? "✓ " + item.position + "   " : "☐   ")
+                        : item.membership == PlaylistMembership.complete ? "✓   "
+                        : item.membership == PlaylistMembership.partial ? "−   "
+                        : item.membership == PlaylistMembership.unavailable ? "!   " : "☐   ") + item.name;
+                    enabled: !root.busy && (!root.adding || (!item.locked && item.membership != PlaylistMembership.unavailable));
+                    context-requested(x, y) => {
+                        if !root.adding {
+                            root.focus();
+                            root.context-x = x - root.absolute-position.x;
+                            root.context-y = y - root.absolute-position.y;
+                            root.context-locked = item.locked;
+                            root.context-name = item.name;
+                        }
+                    }
+                    clicked => {
+                        if !root.adding { root.request(PlaylistAction.toggle, item.name); }
+                        else if self.active { root.removing = item.name; }
+                        else { root.request(PlaylistAction.append, item.name); }
+                    }
+                }
+            }
+            if root.choosing: HorizontalLayout {
+                height: 32px; spacing: 5px;
+                MenuButton { caption: @tr("+ New playlist"); enabled: !root.busy; clicked => { root.draft = ""; root.creating = true; } }
+                if !root.adding: MenuButton { caption: @tr("Clear"); enabled: !root.busy; clicked => { root.request(PlaylistAction.clear, ""); } }
+                if !root.adding: MenuButton { caption: @tr("Apply"); enabled: !root.busy; clicked => { root.request(PlaylistAction.apply, ""); } }
+            }
+            Text {
+                text: root.busy ? @tr("Working…") : root.status; color: Theme.muted; font-size: 12px; overflow: elide; height: 18px;
+                accessible-live-region: polite;
+            }
+        }
+    }
+    if root.context-name != "": Rectangle {
+        TouchArea { clicked => { root.context-name = ""; } }
+        Rectangle {
+            x: clamp(root.context-x, 6px, root.width - self.width - 6px);
+            y: clamp(root.context-y, 0px, root.height - self.height - 6px);
+            width: 156px; height: 80px;
+            background: Theme.inset; border-color: Theme.edge; border-width: 1px; border-radius: 5px;
+            VerticalLayout {
+                padding: 6px; spacing: 4px;
+                MenuButton {
+                    quiet: true; align-left: true; show-icon: true; icon: @image-url("../assets/lock.svg");
+                    caption: root.context-locked ? @tr("Unlock") : @tr("Lock"); enabled: !root.busy;
+                    clicked => {
+                        root.request(root.context-locked ? PlaylistAction.unlock : PlaylistAction.lock, root.context-name);
+                        root.context-name = "";
+                    }
+                }
+                MenuButton {
+                    quiet: true; align-left: true; show-icon: true; icon: @image-url("../assets/x.svg");
+                    caption: @tr("Delete"); enabled: !root.busy && !root.context-locked;
+                    clicked => { root.deleting = root.context-name; root.context-name = ""; }
+                }
+            }
+        }
+    }
+}

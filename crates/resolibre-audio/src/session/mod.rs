@@ -1,6 +1,8 @@
 //! Bounded native session worker. No native work runs while mailbox locks are held.
 
 mod analysis;
+mod library_order;
+pub use library_order::LibraryOrder;
 mod rhythm;
 pub use analysis::{AnalysisInspection, AnalysisPhase, AnalysisStatus, LibraryAnalysisStatus};
 pub use rhythm::{PreparedRhythm, RhythmStatus};
@@ -33,6 +35,8 @@ pub const MAX_SCAN_BYTES: usize = 64 * 1024 * 1024;
 /// UI-visible occurrence information; never exposes the original source path.
 #[derive(Clone, Debug)]
 pub struct TrackLabel {
+    pub network: bool,
+    pub lossless: bool,
     pub id: u64,
     pub title: String,
     pub search_text: String,
@@ -80,9 +84,12 @@ pub struct AudibleNext {
 pub struct Snapshot {
     /// Network transport, with a current index only for imported tracks.
     pub network: bool,
+    pub catalog_preview: Option<Arc<crate::network::catalog::Preview>>,
     /// Pending play request awaiting a scoped reconnect, identified by revision and occurrence.
     pub reconnect: Option<(u64, u64)>,
     pub saved: SavedSession,
+    /// Original Library intent while a temporary playlist queue is visible.
+    pub library: Option<SavedSession>,
     pub edges: PlaybackEdges,
     pub mix_enabled: bool,
     pub mix_status: MixStatus,
@@ -100,6 +107,8 @@ pub struct Snapshot {
     pub generation: u64,
     pub queue_revision: u64,
     pub tracks: Arc<[TrackLabel]>,
+    pub library_order: LibraryOrder,
+    pub playback_order: Option<Arc<[usize]>>,
     pub tags: Arc<crate::metadata::MediaTags>,
     pub next_tags: Arc<crate::metadata::MediaTags>,
     pub cover: Option<Arc<crate::metadata::Cover>>,
@@ -115,6 +124,7 @@ pub struct Snapshot {
     pub seekable: bool,
     pub analysis: AnalysisStatus,
     pub inspection: Option<AnalysisInspection>,
+    pub library_bpm: Arc<std::collections::BTreeMap<u64, f64>>,
     pub library_analysis: Arc<std::collections::BTreeMap<u64, LibraryAnalysisStatus>>,
     pub analysis_pending: usize,
     pub rhythm: RhythmStatus,
@@ -154,8 +164,10 @@ impl Default for Snapshot {
     fn default() -> Self {
         Self {
             network: false,
+            catalog_preview: None,
             reconnect: None,
             saved: SavedSession::default(),
+            library: None,
             edges: PlaybackEdges::default(),
             mix_enabled: false,
             mix_status: MixStatus::Off,
@@ -170,6 +182,8 @@ impl Default for Snapshot {
             generation: 0,
             queue_revision: 0,
             tracks: Arc::from([]),
+            library_order: LibraryOrder::Queue,
+            playback_order: None,
             tags: Arc::default(),
             next_tags: Arc::default(),
             cover: None,
@@ -185,6 +199,7 @@ impl Default for Snapshot {
             seekable: false,
             analysis: AnalysisStatus::Idle,
             inspection: None,
+            library_bpm: Arc::default(),
             library_analysis: Arc::default(),
             analysis_pending: 0,
             rhythm: RhythmStatus::Detecting,
@@ -219,11 +234,17 @@ pub enum Command {
         folder: crate::network::Directory,
     },
     Restore(SavedSession),
+    /// Enter an ordered playlist selection or return to the original Library.
+    Playlists(Option<Arc<[PathBuf]>>),
     Open(Vec<PathBuf>),
     Add(Vec<PathBuf>),
-    ImportFolder(Vec<PathBuf>),
+    ImportFolder {
+        paths: Vec<PathBuf>,
+        replace: bool,
+    },
     Replace(Vec<PathBuf>),
     Queue(QueueAction),
+    SetLibraryOrder(LibraryOrder),
     RemoveTracks(Vec<u64>),
     AnalyzeTracks(Vec<u64>),
     Analyze {
@@ -283,6 +304,7 @@ pub enum Command {
 struct Request {
     revision: u64,
     command: Command,
+    library_order: LibraryOrder,
 }
 
 #[derive(Default)]
@@ -290,6 +312,7 @@ struct Mailbox {
     requests: VecDeque<Request>,
     next_revision: u64,
     stop_barrier: u64,
+    library_order: LibraryOrder,
     shutdown: bool,
 }
 
@@ -344,6 +367,13 @@ impl Session {
         {
             return Err(TRACK_LIMIT);
         }
+        if let Command::Playlists(Some(paths)) = &command {
+            SavedSession {
+                paths: paths.clone(),
+                ..Default::default()
+            }
+            .validate()?;
+        }
         if let Command::Restore(saved) = &command {
             saved.validate()?;
         }
@@ -352,7 +382,7 @@ impl Session {
         }
         if let Command::Open(paths)
         | Command::Add(paths)
-        | Command::ImportFolder(paths)
+        | Command::ImportFolder { paths, .. }
         | Command::Replace(paths) = &command
         {
             validate_selection(paths)?;
@@ -433,7 +463,17 @@ impl Session {
         } else if coalesce {
             mailbox.requests.pop_back();
         }
-        mailbox.requests.push_back(Request { revision, command });
+        // Stop clears queued transport requests. Carry the accepted sort preference
+        // through that barrier even when its original command has yet to run.
+        if let Command::SetLibraryOrder(order) = &command {
+            mailbox.library_order = *order;
+        }
+        let library_order = mailbox.library_order;
+        mailbox.requests.push_back(Request {
+            revision,
+            command,
+            library_order,
+        });
         self.shared.wake.notify_one();
         Ok(revision)
     }
@@ -513,6 +553,7 @@ pub fn validate_selection(paths: &[PathBuf]) -> Result<(), &'static str> {
 /// Makes a bounded plain-text filename without changing the original path bytes.
 pub fn display_title(path: &std::path::Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = crate::network::entry_label(path.to_str().unwrap_or_default(), &name);
     let mut title = String::new();
     for character in name.chars().take(160) {
         if character.is_control()
@@ -536,7 +577,8 @@ impl Command {
             self,
             Self::Open(_)
                 | Self::Add(_)
-                | Self::ImportFolder(_)
+                | Self::Playlists(_)
+                | Self::ImportFolder { .. }
                 | Self::Replace(_)
                 | Self::OpenNetwork(_)
                 | Self::ImportNetwork { .. }
@@ -560,6 +602,27 @@ mod tests {
             }),
             worker: None,
         }
+    }
+
+    /// Stop preserves the sort at its own revision, even if another choice follows.
+    #[test]
+    fn stop_retains_the_accepted_library_order() {
+        let session = queued_session();
+        session
+            .submit(Command::SetLibraryOrder(LibraryOrder::ArtistDescending))
+            .unwrap();
+        session.submit(Command::Next).unwrap();
+        session.submit(Command::Stop).unwrap();
+        session
+            .submit(Command::SetLibraryOrder(LibraryOrder::Queue))
+            .unwrap();
+        let mailbox = session.shared.mailbox.lock().unwrap();
+        assert_eq!(mailbox.requests.len(), 2);
+        assert!(matches!(mailbox.requests[0].command, Command::Stop));
+        assert_eq!(
+            mailbox.requests[0].library_order,
+            LibraryOrder::ArtistDescending
+        );
     }
 
     /// Coalesce within the active generation but retain it across a stale request.

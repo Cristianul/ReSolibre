@@ -30,6 +30,20 @@ class Playback : MediaSessionService() {
     private var overlap: Overlap? = null
     private var failedDeck = false
     private val main = Handler(Looper.getMainLooper())
+    private val serviceWorker = Executors.newSingleThreadExecutor()
+    private val catalog = Jellyfin()
+    private var browsing = false
+
+    private class PendingImport(val id: Long, val version: Int, val batch: MusicPage)
+
+    private var importId = 0L
+    private var pendingImport: PendingImport? = null
+    @Volatile private var streams = emptyMap<Long, JellyfinAudio>()
+    private val sources by lazy {
+        androidx.media3.datasource.DefaultDataSource.Factory(this) {
+            JellyfinSource { id -> streams[id] }
+        }
+    }
     private val scanner = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences("controls", MODE_PRIVATE) }
     private var tracks = listOf<Track>()
@@ -64,6 +78,7 @@ class Playback : MediaSessionService() {
 
             /** Do not relay media URLs or decoder diagnostics to peers. */
             override fun onPlayerError(error: PlaybackException) {
+                android.util.Log.w("ReSolibre", "Player error code ${error.errorCode}")
                 cancelMix()
                 message = "Cannot play this track. Check access or choose another."
             }
@@ -90,6 +105,9 @@ class Playback : MediaSessionService() {
         androidx.media3.common.util.Log.setLogLevel(androidx.media3.common.util.Log.LOG_LEVEL_OFF)
         player =
             ExoPlayer.Builder(this, Renderers(this, tone))
+                .setMediaSourceFactory(
+                    androidx.media3.exoplayer.source.DefaultMediaSourceFactory(sources)
+                )
                 .setAudioAttributes(AudioAttributes.DEFAULT, true)
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -132,6 +150,10 @@ class Playback : MediaSessionService() {
         current = null
         main.removeCallbacksAndMessages(null)
         scanner.shutdownNow()
+        serviceWorker.shutdownNow()
+        streams = emptyMap()
+        pendingImport = null
+        catalog.close()
         analysis.close()
         cancelMix()
         Native.exchange("close", "")
@@ -183,6 +205,7 @@ class Playback : MediaSessionService() {
     /** Preserve a local provider ID and position between launches. */
     private fun savePosition() {
         val id = player.currentMediaItem?.mediaId ?: return
+        if (id.startsWith("-")) return
         prefs.edit().putString("current", id).putLong("position", sourcePosition()).apply()
     }
 
@@ -263,7 +286,7 @@ class Playback : MediaSessionService() {
             else clip.endPositionMs - clip.startPositionMs
         val length = Native.overlap(player.duration, duration)
         if (length == 0L || remaining > length + 3500 || remaining < length / 2) return
-        overlap = Overlap(this, next, item, length)
+        overlap = Overlap(this, next, item, length, sources)
     }
 
     /** Keep the already audible decoder running, then restore navigation around its occurrence. */
@@ -316,20 +339,131 @@ class Playback : MediaSessionService() {
             else master
     }
 
+    /** Serialize navigation off the looper, rechecking the playback target on delivery. */
+    internal fun jellyfin(data: JSONObject, finish: (String?) -> Unit) {
+        if (browsing || link.optBoolean("remoteSelected")) {
+            finish(null)
+            return
+        }
+        val pending = pendingImport
+        pendingImport = null
+        if (data.has("decision")) {
+            finish(decideImport(pending, data))
+            return
+        }
+        browsing = true
+        serviceWorker.execute {
+            val result = runCatching { catalog.apply(data) }
+            if (result.isFailure) android.util.Log.w("ReSolibre", "Jellyfin request failed")
+            val snapshot = catalog.snapshot()
+            main.post {
+                browsing = false
+                if (current !== this || result.isFailure) {
+                    finish(null)
+                    return@post
+                }
+                val page = result.getOrNull()
+                if (page != null) {
+                    if (scanning || link.optBoolean("remoteSelected")) {
+                        finish(null)
+                        return@post
+                    }
+                    if (page.start == null && tracks.isNotEmpty()) {
+                        val choice = PendingImport(++importId, version, page)
+                        pendingImport = choice
+                        finish(snapshot.put("pendingImport", choice.id).toString())
+                        return@post
+                    }
+                    if (!enqueue(page, replace = false)) {
+                        finish(null)
+                        return@post
+                    }
+                }
+                if (data.optString("intent") == "disconnect") {
+                    val remote = tracks.indices.filter { tracks[it].source != null }
+                    if (remote.isNotEmpty()) remove(remote.toSet())
+                }
+                finish(snapshot.toString())
+            }
+        }
+    }
+
+    /** A decision can only consume the exact pending selection against the same Library. */
+    private fun decideImport(pending: PendingImport?, data: JSONObject): String? {
+        if (pending == null || data.optLong("pendingImport") != pending.id) return null
+        val replace =
+            when (data.optString("decision")) {
+                "cancel" -> return catalog.snapshot().toString()
+                "add" -> false
+                "replace" -> true
+                else -> return null
+            }
+        if (scanning || pending.version != version || !enqueue(pending.batch, replace)) return null
+        return catalog.snapshot().toString()
+    }
+
+    /** Match by login and item ID at commit time, retaining the first occurrence in Library. */
+    private fun enqueue(page: MusicPage, replace: Boolean): Boolean {
+        val existing = if (replace) emptyList() else tracks
+        val positions = mutableMapOf<JellyfinAudio, Int>()
+        existing.forEachIndexed { index, track ->
+            track.source?.let { positions.putIfAbsent(it, index) }
+        }
+        val additions = mutableListOf<Track>()
+        for (song in page.songs) {
+            val source = checkNotNull(song.source)
+            if (positions.putIfAbsent(source, existing.size + additions.size) == null) {
+                additions.add(song)
+            }
+        }
+        if (existing.size + additions.size > 5000) return false
+        if (additions.isNotEmpty()) {
+            val items = additions.map { it.item() }
+            val sources = additions.associate { it.id to checkNotNull(it.source) }
+            if (replace) {
+                cancelMix()
+                player.pause()
+                analysis.invalidate()
+                tracks = additions
+                streams = sources
+                player.setMediaItems(items, 0, 0)
+                savePosition()
+            } else {
+                tracks = tracks + additions
+                streams = streams + sources
+                player.addMediaItems(items)
+            }
+            version++
+            revision++
+        }
+        if (page.start != null) {
+            val selected = checkNotNull(page.songs[page.start].source)
+            cancelMix()
+            player.seekToDefaultPosition(positions.getValue(selected))
+            startAudio()
+            scheduleAnalysis()
+        }
+        return true
+    }
+
     /** Install a successful catalog atomically. Rescans preserve the active occurrence. */
     private fun scan() {
         if (scanning) return
         scanning = true
         scanner.execute {
             val result = runCatching { readLibrary(this) }
-            val items = result.getOrNull()?.map { it.item() }
+            val localItems = result.getOrNull()?.map { it.item() }
             main.post {
                 if (current !== this) return@post
                 scanning = false
-                if (items == null) {
+                if (localItems == null) {
                     message = "Cannot read music. Check the audio permission."
                     return@post
                 }
+                // A local rescan never removes an authenticated music page.
+                val remote = tracks.filter { it.source != null }
+                val limit = 5000 - remote.size
+                val items = localItems.take(limit) + remote.map { it.item() }
                 val id = player.currentMediaItem?.mediaId ?: prefs.getString("current", null)
                 val index = items.indexOfFirst { it.mediaId == id }
                 val position =
@@ -338,7 +472,7 @@ class Playback : MediaSessionService() {
                 if (index < 0) player.pause()
                 cancelMix()
                 analysis.invalidate()
-                tracks = result.getOrThrow()
+                tracks = result.getOrThrow().take(limit) + remote
                 version++
                 revision++
                 if (items.isEmpty()) player.clearMediaItems()
@@ -348,18 +482,17 @@ class Playback : MediaSessionService() {
                         index.coerceAtLeast(0),
                         if (index < 0) 0 else position.coerceIn(0, tracks[index].ms),
                     )
-                message =
-                    when (items.size) {
-                        0 -> "No music found. Add audio to the Music folder and scan again."
-                        5000 -> "Showing the first 5,000 songs."
-                        else -> ""
-                    }
+                message = if (items.size == 5000) "Showing the first 5,000 songs." else ""
             }
         }
     }
 
     /** Coalesce rapid skips. A fresh scan creates new track objects even for reused IDs. */
     private fun localFacts(row: Track?): JSONObject? {
+        if (row?.source != null) {
+            if (player.playbackState != Player.STATE_READY) return null
+            return player.audioFormat?.let { streamFacts(it) }
+        }
         if (row === inspected) return facts
         if (row == null || inspecting || scanning) return null
         inspecting = true
@@ -577,6 +710,11 @@ class Playback : MediaSessionService() {
             analysis.prioritize(selection.map { tracks[it] })
             return
         }
+        remove(selection)
+    }
+
+    /** Drop queue occurrences and their session references without touching provider files. */
+    private fun remove(selection: Set<Int>) {
         analysis.cancel()
         cancelMix()
         val previous = player.currentMediaItemIndex
@@ -584,6 +722,7 @@ class Playback : MediaSessionService() {
         val survivors = tracks.indices.filterNot { it in selection }
         val items = survivors.map { player.getMediaItemAt(it) }
         tracks = survivors.map { tracks[it] }
+        streams = streams - selection.map { player.getMediaItemAt(it).mediaId.toLong() }.toSet()
         analysis.retain(tracks)
         version++
         revision++

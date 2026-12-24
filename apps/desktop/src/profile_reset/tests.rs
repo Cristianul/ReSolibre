@@ -35,11 +35,13 @@ fn clears_known_data_without_touching_music() {
     let profile = fixture.0.join("profile");
     let guard = profile_storage::share_profile(&profile).unwrap();
     let session = profile_storage::lock_session(&profile).unwrap();
-    for folder in ["analysis", "eq-presets"] {
+    for folder in ["analysis", "eq-presets", "Playlists"] {
         fs::create_dir(profile.join(folder)).unwrap();
     }
     for name in [
         "session-v1.bin",
+        "playlist-folder.txt",
+        "Playlists/keep.m3u8",
         "equalizer-v1.txt",
         ".session-v1.bin-42.tmp",
         "analysis/analysis.sqlite3",
@@ -56,6 +58,8 @@ fn clears_known_data_without_touching_music() {
     clear(&profile, Scope::Profile).unwrap();
     assert_eq!(fs::read(music).unwrap(), b"untouched music");
     assert!(!profile.join("session-v1.bin").exists());
+    assert!(profile.join("Playlists/keep.m3u8").exists());
+    assert!(!profile.join("playlist-folder.txt").exists());
     assert!(!network.exists());
     assert_eq!(fs::read_dir(profile.join("analysis")).unwrap().count(), 0);
     assert_eq!(fs::read_dir(profile.join("eq-presets")).unwrap().count(), 0);

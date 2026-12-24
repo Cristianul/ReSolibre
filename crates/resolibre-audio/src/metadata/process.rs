@@ -21,7 +21,7 @@ impl Drop for Helper {
 /// Requests bounded tags, durations, audio identity and attached-picture dimensions.
 pub(super) fn probe(file: &File, cancel: &AtomicBool, started: Instant) -> Result<Vec<u8>, ()> {
     let mut command = command("ffprobe");
-    command.args(["-show_entries", "format=duration:format_tags=artist,title,album,album_artist,date,year,disc,discnumber:stream=index,codec_type,width,height,duration:stream_tags=artist,title,album,album_artist,date,year,disc,discnumber:stream_disposition=attached_pic", "-of", "json", "fd:"]);
+    command.args(["-show_entries", "format=duration:format_tags=artist,title,album,album_artist,date,year,disc,discnumber:stream=index,codec_type,codec_name,width,height,duration:stream_tags=artist,title,album,album_artist,date,year,disc,discnumber:stream_disposition=attached_pic", "-of", "json", "fd:"]);
     run(command, file, 65536, cancel, started)
 }
 

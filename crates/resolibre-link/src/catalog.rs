@@ -40,10 +40,24 @@ pub fn artwork(data: &[u8]) -> Option<String> {
 
 /// Avoid control sequences, private paths and unbounded encoded frame sizes.
 pub fn label(value: &str) -> String {
-    if value.contains(['/', '\\']) {
+    if value.contains('/') {
+        for part in value.split(" / ") {
+            if part.trim().is_empty() || part.contains('/') {
+                return "Audio".into();
+            }
+        }
+    }
+    if value.contains('\\') {
         return "Audio".into();
     }
-    value.chars().filter(|c| !c.is_control()).take(80).collect()
+
+    // Older peers reject ASCII slashes even in medleys. Send a display-only division slash.
+    value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .map(|c| if c == '/' { '∕' } else { c })
+        .collect()
 }
 
 impl State {
@@ -74,5 +88,41 @@ impl State {
                 .cover
                 .as_ref()
                 .is_none_or(|s| s.is_empty() || s.len() == RGB / 3 * 4)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A medley stays readable even on peers that reject literal path separators.
+    #[test]
+    fn medley_labels_survive_validation() {
+        let title = label("First / Second / Third");
+        assert_eq!(title, "First ∕ Second ∕ Third");
+        assert_eq!(label(&title), title);
+        assert_eq!(crate::service_label("First / Second"), "First ∕ Second");
+        assert_eq!(
+            label(&format!("{} / Second", "ă".repeat(78)))
+                .chars()
+                .count(),
+            80
+        );
+    }
+
+    /// A display separator must never mask another slash or an absolute path.
+    #[test]
+    fn path_labels_stay_private() {
+        for value in [
+            " / private",
+            "Artist / /private/song",
+            "Artist / smb://host/share",
+            "Artist / folder/song",
+            "Artist / ",
+            r"Artist / C:\private",
+            "First / Second /private",
+        ] {
+            assert_eq!(label(value), "Audio");
+        }
     }
 }

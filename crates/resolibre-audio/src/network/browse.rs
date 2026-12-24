@@ -1,4 +1,7 @@
-//! Explicit, read-only remote references. Server roots are navigation-only for SMB.
+//! Explicit, read-only remote references. Server roots are navigation-only for SMB and Jellyfin.
+
+#[path = "catalog.rs"]
+pub mod catalog;
 
 use super::{NetworkTrack, Source};
 use crate::session::{
@@ -21,6 +24,7 @@ const FAILED: &str = "Cannot list this folder. Check access, address and server 
 pub struct Directory {
     address: Arc<str>,
     login: Arc<(String, String)>,
+    jellyfin: Arc<std::sync::OnceLock<String>>,
 }
 
 pub struct Listing {
@@ -29,6 +33,7 @@ pub struct Listing {
 }
 
 pub struct NetworkImport {
+    pub(crate) start: Option<Arc<catalog::Preview>>,
     pub(crate) folder: Directory,
     pub(crate) paths: Vec<PathBuf>,
 }
@@ -36,10 +41,24 @@ pub struct NetworkImport {
 /// Recognize the reserved wire prefixes without resolving any local or remote path.
 pub fn is_remote(path: &Path) -> bool {
     path.to_str().is_some_and(|text| {
-        ["smb://", "smb3://", "ftp://", "ftps://", "sftp://"]
-            .iter()
-            .any(|prefix| text.starts_with(prefix))
+        [
+            "smb://",
+            "smb3://",
+            "ftp://",
+            "ftps://",
+            "sftp://",
+            "jellyfin://",
+            "jellyfin+http://",
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
     })
+}
+
+/// Use the same navigation-only boundary for live and remembered locations.
+pub fn is_server_root(address: &str) -> bool {
+    (address.starts_with("smb://") || address.starts_with("smb3://") || super::is_jellyfin(address))
+        && address.matches('/').count() == 3
 }
 
 /// Check stored addresses without opening a connection or providing real credentials.
@@ -62,6 +81,7 @@ impl Directory {
         Ok(Self {
             address: canonical.into(),
             login: Arc::new((user.into(), password.into())),
+            jellyfin: Default::default(),
         })
     }
 
@@ -79,10 +99,9 @@ impl Directory {
         &self.address
     }
 
-    /// An SMB server lists shares but cannot act as an import or reconnect scope.
+    /// Select a share or music library before importing or reconnecting.
     pub fn is_server(&self) -> bool {
-        (self.address.starts_with("smb://") || self.address.starts_with("smb3://"))
-            && self.address.matches('/').count() == 3
+        is_server_root(&self.address)
     }
 
     /// Move up one component without leaving the selected host.
@@ -102,6 +121,7 @@ impl Directory {
         Some(Self {
             address: address.into(),
             login: self.login.clone(),
+            jellyfin: self.jellyfin.clone(),
         })
     }
 
@@ -115,12 +135,26 @@ impl Directory {
         Ok(Self {
             address: format!("{address}/").into(),
             login: self.login.clone(),
+            jellyfin: self.jellyfin.clone(),
         })
+    }
+
+    /// Only the profile stores this opaque label key. It carries no playback authority.
+    pub(crate) fn label_key(&self, path: &Path) -> [u8; 32] {
+        resolibre_storage::metadata::network_reference(
+            path.to_str().unwrap_or_default(),
+            &self.login.0,
+        )
     }
 
     /// An explicit reconnect may renew this login, never replace another live account.
     pub(crate) fn same_user(&self, other: &Self) -> bool {
         self.login.0 == other.login.0
+    }
+
+    /// Detect a fresh login for the same user when reusing a queued song.
+    pub(crate) fn same_session(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.jellyfin, &other.jellyfin)
     }
 
     /// Test an exact prefix ending in slash, never just a matching server name.
@@ -131,12 +165,23 @@ impl Directory {
                 .is_some_and(|value| value.starts_with(self.address.as_ref()))
     }
 
+    /// Reuse a single authenticated session across this login's independent readers.
+    fn authenticated(&self, address: &str, mode: &str) -> Result<NetworkTrack, &'static str> {
+        NetworkTrack::with_session(
+            address,
+            &self.login.0,
+            &self.login.1,
+            mode,
+            self.jellyfin.get().map(String::as_str),
+        )
+    }
+
     /// Bind credentials only to a validated descendant of the directory the user opened.
     pub(crate) fn resolve(&self, path: &Path) -> Result<NetworkTrack, &'static str> {
         if !self.contains(path) {
             return Err(INVALID);
         }
-        NetworkTrack::new(path.to_str().ok_or(INVALID)?, &self.login.0, &self.login.1)
+        self.authenticated(path.to_str().ok_or(INVALID)?, "play")
     }
 
     /// Preview one child immediately without adding it to the saved queue.
@@ -164,6 +209,7 @@ impl Directory {
         }
         validate_selection(&paths)?;
         Ok(NetworkImport {
+            start: None,
             folder: self.clone(),
             paths,
         })
@@ -190,7 +236,7 @@ impl Directory {
         found: &AtomicUsize,
     ) -> Result<NetworkImport, &'static str> {
         if self.is_server() {
-            return Err("Choose a shared folder first");
+            return Err("Choose a shared folder or music library first");
         }
         let entries = self.read(true, cancel, found)?;
         if entries.is_empty() {
@@ -202,6 +248,7 @@ impl Directory {
             .collect();
         validate_selection(&paths)?;
         Ok(NetworkImport {
+            start: None,
             folder: self.clone(),
             paths,
         })
@@ -218,13 +265,11 @@ impl Directory {
             return Err("Cancelled");
         }
         let mode = if recursive { "tree" } else { "list" };
-        let request = NetworkTrack::request(
-            Self::request_path(&self.address),
-            &self.login.0,
-            &self.login.1,
-            mode,
-        )?;
-        let failure = if self.is_server() {
+        let request = self.authenticated(Self::request_path(&self.address), mode)?;
+        let jellyfin = super::is_jellyfin(&self.address);
+        let failure = if jellyfin {
+            "Jellyfin failed. Check transport, port, login and library access."
+        } else if self.is_server() {
             "Cannot list shares. Check login or enter server/share."
         } else if self.address.starts_with("sftp://") {
             "SFTP failed. Check the SSH known_hosts entry, login and path."
@@ -233,6 +278,25 @@ impl Directory {
         };
         let source = Source::start(request).map_err(|_| failure)?;
         let end = Instant::now() + Duration::from_secs(if recursive { 600 } else { 12 });
+        if jellyfin {
+            // Keep the private session outside listing data and saved paths.
+            let deadline = end.min(Instant::now() + Duration::from_secs(12));
+            let mut size = [0; 2];
+            source
+                .receive_until(&mut size, deadline, cancel)
+                .map_err(|_| failure)?;
+            let length = usize::from(u16::from_be_bytes(size));
+            if !(33..=544).contains(&length) {
+                return Err(failure);
+            }
+            let mut session = vec![0; length];
+            source
+                .receive_until(&mut session, deadline, cancel)
+                .map_err(|_| failure)?;
+            let _ = self
+                .jellyfin
+                .set(String::from_utf8(session).map_err(|_| failure)?);
+        }
         let mut scan = Scan::default();
         loop {
             let deadline = end.min(Instant::now() + Duration::from_secs(20));

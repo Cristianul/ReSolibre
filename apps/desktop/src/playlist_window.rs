@@ -60,6 +60,19 @@ impl PlaylistHost {
             return Ok(());
         }
         let window = new_window().map_err(|_| "Cannot create library window")?;
+        // Record the choice synchronously, including a click just before closing the host.
+        let weak = main.as_weak();
+        window.on_order_chosen(move |order| {
+            if let Some(main) = weak.upgrade() {
+                main.invoke_choose_library_order(order);
+            }
+        });
+        let weak = main.as_weak();
+        window.on_playlist_request(move |action, value, ids| {
+            if let Some(main) = weak.upgrade() {
+                main.invoke_playlist_request(action, value, ids);
+            }
+        });
         let weak = main.as_weak();
         window.on_open_files(move || {
             if let Some(main) = weak.upgrade() {
@@ -328,6 +341,15 @@ impl PlaylistHost {
             window.set_search_query(Default::default());
             window.set_playlist_scroll(0.0);
         }
+        window.set_playlists(main.get_playlists());
+        window.set_playlist_folder(main.get_playlist_folder());
+        window.set_playlists_status(main.get_playlists_status());
+        window.set_playlists_label(main.get_playlists_label());
+        window.set_playlists_busy(main.get_playlists_busy());
+        window.set_playlists_done(main.get_playlists_done());
+        if window.get_sort_order() != main.get_library_order() {
+            window.set_sort_order(main.get_library_order());
+        }
         window.set_tracks(main.get_tracks());
         window.set_analysis_states(main.get_analysis_states());
         window.set_analysis_pending(main.get_analysis_pending());
@@ -339,6 +361,7 @@ impl PlaylistHost {
         window.set_spectrum(main.get_spectrum());
         window.set_motion_enabled(!self.reduce_motion);
         window.set_picking(main.get_picking());
+        window.set_service_active(main.get_service_active());
         window.set_closing(main.get_closing());
         window.set_error_message(main.get_error_message());
         if self.snap_available.get().is_none()
@@ -426,6 +449,18 @@ pub fn connect(
             };
             if let Err(error) = result {
                 report(&main, error);
+            }
+        }
+    });
+    let weak = main.as_weak();
+    let owner = Rc::downgrade(&host);
+    main.on_show_library(move || {
+        if let (Some(main), Some(host)) = (weak.upgrade(), owner.upgrade()) {
+            let mut state = host.borrow_mut();
+            if let Err(error) = state.show(&main, &host) {
+                report(&main, error);
+            } else if let Some(window) = &state.window {
+                crate::window_snap::present(window.window());
             }
         }
     });

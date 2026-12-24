@@ -2,7 +2,7 @@
 
 use super::{CacheConfig, unchanged};
 use crate::original_audio::SourceKey;
-use resolibre_storage::{AnalysisCache, audio_identity};
+use resolibre_storage::{AnalysisCache, TrackBadge, audio_identity};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -15,7 +15,7 @@ use std::{
 
 pub(crate) struct StatusJob {
     cancel: Arc<AtomicBool>,
-    completed: Receiver<u64>,
+    completed: Receiver<(u64, TrackBadge)>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -47,8 +47,8 @@ impl StatusJob {
                     if worker_cancel.load(Ordering::Relaxed) {
                         return;
                     }
-                    if cached_track(&path, &mut database, &config, &worker_cancel)
-                        && sender.send(id).is_err()
+                    if let Some(badge) = cached_track(&path, &mut database, &config, &worker_cancel)
+                        && sender.send((id, badge)).is_err()
                     {
                         return;
                     }
@@ -63,7 +63,7 @@ impl StatusJob {
     }
 
     /// Reaps only finished work, then drains small observations without blocking the transport owner.
-    pub(crate) fn poll(&mut self) -> Vec<u64> {
+    pub(crate) fn poll(&mut self) -> Vec<(u64, TrackBadge)> {
         if self
             .thread
             .as_ref()
@@ -98,25 +98,23 @@ fn cached_track(
     database: &mut AnalysisCache,
     config: &CacheConfig,
     cancel: &AtomicBool,
-) -> bool {
+) -> Option<TrackBadge> {
     let Ok(file) = crate::platform::open_media(path, false) else {
-        return false;
+        return None;
     };
     let Ok(key) = SourceKey::read(&file, 0) else {
-        return false;
+        return None;
     };
     let facts = key.metadata_key();
     let identity = match database.track_source(&facts) {
         Ok(Some(identity)) => identity,
         Ok(None) => {
             let Ok(input) = file.try_clone() else {
-                return false;
+                return None;
             };
-            let Some(identity) = audio_identity::identify(input, cancel) else {
-                return false;
-            };
+            let identity = audio_identity::identify(input, cancel)?;
             if !unchanged(&file, key, cancel) {
-                return false;
+                return None;
             }
             if database.save_track_source(&facts, &identity).is_err() {
                 config.warn();
@@ -125,17 +123,17 @@ fn cached_track(
         }
         Err(_) => {
             config.warn();
-            return false;
+            return None;
         }
     };
-    let complete = match database.has_track(&identity) {
-        Ok(complete) => complete,
+    let badge = match database.track_badge(&identity) {
+        Ok(badge) => badge?,
         Err(_) => {
             config.warn();
-            false
+            return None;
         }
     };
-    complete && unchanged(&file, key, cancel)
+    unchanged(&file, key, cancel).then_some(badge)
 }
 
 #[cfg(all(test, unix))]
@@ -166,7 +164,7 @@ mod tests {
             .unwrap();
 
         assert!(
-            cached_track(&path, &mut database, &config, &cancel),
+            cached_track(&path, &mut database, &config, &cancel).is_some(),
             "older reports are indexed"
         );
         let key = SourceKey::read(&File::open(&path).unwrap(), 0).unwrap();
@@ -179,19 +177,19 @@ mod tests {
             identity.digest
         );
         assert!(
-            cached_track(&path, &mut database, &config, &cancel),
+            cached_track(&path, &mut database, &config, &cancel).is_some(),
             "unchanged indexed files restore"
         );
         let link = directory.join("link.flac");
         std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert!(!cached_track(&link, &mut database, &config, &cancel));
+        assert!(cached_track(&link, &mut database, &config, &cancel).is_none());
         cancel.store(true, Ordering::Relaxed);
-        assert!(!cached_track(&path, &mut database, &config, &cancel));
+        assert!(cached_track(&path, &mut database, &config, &cancel).is_none());
         cancel.store(false, Ordering::Relaxed);
         std::fs::write(&path, b"replaced source").unwrap();
-        assert!(!cached_track(&path, &mut database, &config, &cancel));
+        assert!(cached_track(&path, &mut database, &config, &cancel).is_none());
         std::fs::remove_file(&path).unwrap();
-        assert!(!cached_track(&path, &mut database, &config, &cancel));
+        assert!(cached_track(&path, &mut database, &config, &cancel).is_none());
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();
     }

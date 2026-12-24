@@ -1,5 +1,7 @@
 //! Ephemeral peer for tools/check_android_remote.py. The harness owns a private ADB forward.
-use resolibre_link::{Action, Endpoint, PAGE, RGB, Row, State, artwork};
+use resolibre_link::{
+    Action, Browse, Endpoint, PAGE, RGB, Row, ServicePage, ServiceRow, State, artwork,
+};
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
@@ -12,6 +14,25 @@ fn android_controls() {
     pc.add("127.0.0.1").unwrap();
     pc.open("127.0.0.1").unwrap();
     let mut state = State {
+        service: Some(ServicePage {
+            page: 1,
+            heading: "Albums".into(),
+            libraries: vec!["Music".into()],
+            library: 0,
+            section: 1,
+            offset: 0,
+            total: 1,
+            busy: false,
+            failed: false,
+            back: false,
+            rows: vec![ServiceRow {
+                title: "Test album".into(),
+                detail: "Artist".into(),
+                seconds: 0,
+                playable: false,
+                collection: true,
+            }],
+        }),
         index: Some(1234),
         total: 1450,
         revision: 1,
@@ -47,6 +68,32 @@ fn android_controls() {
             .collect();
         if let Some(action) = pc.link.update(state.clone()) {
             match action {
+                Action::Service {
+                    page: 1,
+                    intent: Browse::Add,
+                } => {
+                    state.service.as_mut().unwrap().page = 3;
+                }
+                Action::Service {
+                    page: 3,
+                    intent: Browse::Activate(0),
+                } => {
+                    let page = state.service.as_mut().unwrap();
+                    page.page = 2;
+                    page.heading = "Test album".into();
+                    page.back = true;
+                    page.rows[0].title = "Test stream".into();
+                    page.rows[0].playable = true;
+                    page.rows[0].collection = false;
+                }
+                Action::Service {
+                    page: 2,
+                    intent: Browse::Activate(0),
+                } => {
+                    state.title = "Test stream".into();
+                    state.playing = true;
+                    state.revision += 1;
+                }
                 Action::Play(active) => state.playing = active,
                 Action::Next | Action::Previous => {
                     let step = if matches!(action, Action::Next) {

@@ -7,6 +7,7 @@ use resolibre_link::{Action, State};
 /// Resolve against the confirmed snapshot. No remote file access or picker operations.
 pub(super) fn command(s: &Snapshot, action: Action) -> Option<Command> {
     Some(match action {
+        Action::Service { .. } => return None,
         Action::Play(on) => Command::SetPlaying(on),
         Action::Previous => Command::Previous,
         Action::Stop => Command::Stop,
@@ -88,6 +89,8 @@ mod tests {
             current: Some(0),
             generation: 18,
             tracks: vec![resolibre_audio::session::TrackLabel {
+                network: false,
+                lossless: false,
                 id: 93,
                 title: "Test".into(),
                 search_text: String::new(),

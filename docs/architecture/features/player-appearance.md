@@ -27,7 +27,10 @@ Short title clicks still reveal Library; other buttons, sliders, menus, row gest
 and resize edges keep their actions.
 [Covers](track-metadata.md): 176² centered fill.
 Hosts share 6 px transparent corners, a fine lip and shallow brushed faceplate.
-Library uses recessed 29 px rows and one footer for Open, Search, analysis and totals.
+Library uses recessed 29 px rows and one footer for Open, Search, Sort, analysis and totals.
+Track and artist labels in the player, Library, analysis, file browser and
+Jellyfin use embedded monochrome emoji. Ordinary letters and numbers fall
+back to system fonts. The displayed string remains unchanged.
 Search takes space only while open. Buttons have
 no focus rings; keyboard, hover/press and active states remain.
 Dropdowns: dark inset, fine rim, white chevron; toolkit input.
@@ -65,6 +68,7 @@ input without bypassing DSP. `RESOUL_REDUCED_MOTION=1` removes the transition.
 - `ui/components/theme.slint`: semantic palette and one frequency color mapping.
 - `ui/components/controls.slint`: PanelKey legends/LEDs, buttons and shared input.
 - `ui/components/instruments.slint`: passive keys, readouts, metal, dial and artwork.
+- `ui/components/media-text.slint`, `ui/assets/LICENSE-emoji` cover the Noto Emoji derivative.
 - `ui/components/icon.slint`: shared Lucide wrapper, re-exported by controls.
 - `ui/components/equalizer-panel.slint`, `queue-row.slint`: reusable views.
 - `src/{visual_tests,ui_tests,drawer_tests}.rs`: interaction/native coverage.
@@ -74,7 +78,7 @@ input without bypassing DSP. `RESOUL_REDUCED_MOTION=1` removes the transition.
 [Validation and decisions](../../testing/player-appearance-validation.md).
 Compiled controls check chooser reuse/close/shutdown, selection isolation, keyboard,
 defaults, palette isolation, seek generation and EQ sweeps. Isolated native renders
-cover both palettes, 632/660 widths, 1x/2x, Unicode/long titles, empty/error states
+cover both palettes, 632/660 widths, 1x/2x, emoji-only and long titles, empty/error states
 and detached hosts. Native silent playback exercises panel/palette changes and EQ.
 Pointer tests cover passive drag routing, control clicks and disabled movement.
 

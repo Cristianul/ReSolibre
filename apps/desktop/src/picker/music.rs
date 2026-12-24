@@ -1,7 +1,11 @@
 //! One explorer for local volumes, mounted folders and authenticated network locations.
 
+mod automatic;
+pub(crate) use automatic::AutoLogin;
 mod folder;
 pub(crate) mod history;
+mod service;
+pub(crate) use service::Browser;
 
 use super::places;
 use crate::{MusicEntry, MusicPicker, MusicPlace};
@@ -24,6 +28,9 @@ pub(crate) enum Choice {
     Folder(Vec<PathBuf>),
     Network(NetworkImport),
     Preview(NetworkTrack),
+    Library,
+    ShowService,
+    ImportDecision(i32),
     Reconnect(Directory),
     Resume((u64, u64), Directory),
 }
@@ -39,6 +46,7 @@ enum Request {
 
 enum Response {
     Recent(Option<Recent>),
+    Service(Vec<Directory>, Option<&'static str>),
     Listed(Folder, Vec<(String, bool)>, Option<&'static str>),
     Accepted(Choice),
 }
@@ -53,15 +61,25 @@ impl Request {
     ) -> Result<Response, &'static str> {
         let choice = match self {
             Self::Recent => {
-                return Recent::load(profile.ok_or("Profile unavailable")?).map(Response::Recent);
+                return Recent::load_for_picker(profile.ok_or("Profile unavailable")?)
+                    .map(Response::Recent);
             }
             Self::Forget => {
                 history::forget(profile.ok_or("Profile unavailable")?)?;
                 return Ok(Response::Recent(None));
             }
             Self::Connect(mut login) => {
-                let folder = Folder::Remote(login.connect(profile)?);
-                return Self::list(folder, Some(login), cancel, profile);
+                let directory = login.connect(profile)?;
+                if resolibre_audio::network::is_jellyfin(directory.address()) {
+                    let libraries = directory.music_views(cancel)?;
+                    if cancel.load(Ordering::Acquire) {
+                        return Err("Cancelled");
+                    }
+                    let warning =
+                        profile.and_then(|path| login.commit(path, directory.address()).err());
+                    return Ok(Response::Service(libraries, warning));
+                }
+                return Self::list(Folder::Remote(directory), Some(login), cancel, profile);
             }
             Self::Browse(folder) => return Self::list(folder, None, cancel, profile),
             Self::Expand(folder) => folder.expand(cancel, found)?,
@@ -97,6 +115,8 @@ impl Request {
 
 #[derive(Default)]
 struct Dialog {
+    service: Option<service::Browser>,
+    resume_service: bool,
     profile: Option<PathBuf>,
     entries: Vec<(String, bool)>,
     job: Option<JoinHandle<Result<Response, &'static str>>>,
@@ -110,6 +130,79 @@ struct Dialog {
     offer: bool,
 }
 
+/// Split only the authority, keeping a remembered music folder intact.
+fn server_parts(address: &str) -> (&str, &str, &str) {
+    let location = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let scheme = &address[..address.len() - location.len()];
+    let (authority, _) = location.split_once('/').unwrap_or((location, ""));
+    (scheme, authority, &location[authority.len()..])
+}
+
+/// Only numeric suffixes can be moved between the address and the port field.
+fn inline_port(authority: &str) -> Option<(&str, &str)> {
+    let (host, port) = authority.split_once(':')?;
+    if port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Some((host, port));
+    }
+    None
+}
+
+/// Show the effective port when the separate editor is empty.
+fn port_hint(prefix: &str, address: &str) -> String {
+    let (scheme, authority, _) = server_parts(address);
+    if let Some((_, port)) = inline_port(authority) {
+        return port.to_owned();
+    }
+    let transport = match scheme {
+        "" | "http://" | "https://" => prefix,
+        _ => scheme,
+    };
+    resolibre_audio::network::jellyfin_default_port(transport.trim_end_matches("://"))
+        .map(|port| port.to_string())
+        .unwrap_or_default()
+}
+
+/// Apply a separate port only after checking that it cannot change the host or path.
+fn with_jellyfin_port(address: String, port: &str) -> Result<String, &'static str> {
+    if !resolibre_audio::network::is_jellyfin(&address) {
+        return Ok(address);
+    }
+    let (scheme, authority, path) = server_parts(&address);
+    if port.is_empty() {
+        if authority.contains(':') {
+            return Ok(address);
+        }
+        // Persist the actual destination so future default changes cannot move a login.
+        let default = port_hint(scheme, &address);
+        return Ok(format!("{scheme}{authority}:{default}{path}"));
+    }
+    if !port.bytes().all(|byte| byte.is_ascii_digit()) || !matches!(port.parse::<u16>(), Ok(1..)) {
+        return Err("Enter a port between 1 and 65535");
+    }
+    let host = inline_port(authority).map_or(authority, |(host, _)| host);
+    if host.contains(':') {
+        return Err("Check the server address and port");
+    }
+    Ok(format!("{scheme}{host}:{port}{path}"))
+}
+
+/// Accept a pasted web origin only in the matching Jellyfin transport mode.
+fn jellyfin_origin(prefix: &str, address: &str) -> Result<String, &'static str> {
+    let (scheme, location) = address.split_once("://").ok_or("Enter a server address")?;
+    if !matches!(
+        (prefix, scheme),
+        ("jellyfin://", "https") | ("jellyfin+http://", "http")
+    ) {
+        return Err("Choose the matching HTTP or HTTPS button first");
+    }
+
+    let authority = location.strip_suffix('/').unwrap_or(location);
+    if authority.contains('/') {
+        return Err("Enter the Jellyfin server address without a path");
+    }
+    Ok(format!("{prefix}{authority}"))
+}
+
 impl Dialog {
     /// Interpret a bare host only in Network mode. An explicit scheme always wins.
     fn browse(&self, window: &MusicPicker, address: &str) -> Result<Request, &'static str> {
@@ -120,7 +213,11 @@ impl Dialog {
             return Ok(Request::Browse(folder.clone()));
         }
         let prefix = window.get_prefix();
-        let address = if !prefix.is_empty()
+        let address = if resolibre_audio::network::is_jellyfin(&prefix)
+            && (address.starts_with("https://") || address.starts_with("http://"))
+        {
+            jellyfin_origin(&prefix, address)?
+        } else if !prefix.is_empty()
             && !address.contains("://")
             && !Path::new(address).is_absolute()
         {
@@ -133,7 +230,7 @@ impl Dialog {
                 .map(Request::Browse);
         }
         let login = Login {
-            address,
+            address: with_jellyfin_port(address, &window.get_port())?,
             account: window.get_account().to_string(),
             password: window.get_password().to_string(),
             saved: window.get_saved(),
@@ -253,6 +350,13 @@ impl Dialog {
                 window.set_error(error.into());
             }
             Ok(Response::Recent(recent)) => {
+                // A manual shortcut may only prefill its own kind of location.
+                // Playback recovery instead follows the requested track's exact origin.
+                let jellyfin = window.get_jellyfin();
+                let recent = recent.filter(|login| {
+                    self.resume.is_some()
+                        || resolibre_audio::network::is_jellyfin(&login.address) == jellyfin
+                });
                 let retry = std::mem::take(&mut self.retry_saved)
                     && self.resume.as_ref().is_some_and(|(_, path)| {
                         recent.as_ref().is_some_and(|login| {
@@ -266,7 +370,7 @@ impl Dialog {
                     recent
                 };
                 let recent = recent.unwrap_or(Recent {
-                    address: "smb://".into(),
+                    address: if jellyfin { "jellyfin://" } else { "smb://" }.into(),
                     account: String::new(),
                     saved: false,
                 });
@@ -278,6 +382,7 @@ impl Dialog {
                         .unwrap_or_default()
                         .into(),
                 );
+                window.set_port("".into());
                 window.set_path(recent.address.into());
                 window.set_account(recent.account.into());
                 window.set_remember(recent.saved);
@@ -287,6 +392,29 @@ impl Dialog {
                     self.start(window, request, false);
                 } else if self.resume.is_some() {
                     let _ = window.show();
+                }
+            }
+            Ok(Response::Service(libraries, warning)) => {
+                if let Some((request, path)) = &self.resume {
+                    if let Some(library) = libraries.into_iter().find(|library| {
+                        path.to_str()
+                            .is_some_and(|text| text.starts_with(library.address()))
+                    }) {
+                        self.accept(window, Choice::Resume(*request, library));
+                    } else {
+                        window.set_error("This account cannot access the saved library".into());
+                        let _ = window.show();
+                    }
+                    return;
+                }
+                match service::Browser::open(libraries, warning) {
+                    Ok(browser) => {
+                        self.service = Some(browser);
+                        window.set_saved(false);
+                        window.set_recent(self.profile.is_some());
+                        let _ = window.hide();
+                    }
+                    Err(message) => window.set_error(message.into()),
                 }
             }
             Ok(Response::Listed(folder, entries, warning)) => {
@@ -315,11 +443,12 @@ impl Dialog {
 /// Reset selection on every navigation, including a refresh of the same folder.
 fn show_listing(window: &MusicPicker, folder: &Folder, entries: &[(String, bool)]) {
     window.set_filter("".into());
-    filter_rows(window, entries, "");
     window.set_can_up(folder.parent().is_some());
     window.set_server(matches!(folder, Folder::Remote(directory) if directory.is_server()));
+    window.set_port("".into());
     window.set_path(folder.address().into());
     window.set_location(folder.address().into());
+    filter_rows(window, entries, "");
     window.set_account("".into());
     window.set_saved(false);
     window.set_remember(false);
@@ -328,16 +457,19 @@ fn show_listing(window: &MusicPicker, folder: &Folder, entries: &[(String, bool)
 /// Filter the bounded current listing locally and drop selections hidden by a query.
 fn filter_rows(window: &MusicPicker, entries: &[(String, bool)], value: &str) {
     let query = value.to_lowercase();
+    let location = window.get_location();
     let mut rows = Vec::new();
     for hidden in [false, true] {
         for (name, folder) in entries {
+            let label = resolibre_audio::network::entry_label(&location, name);
             if name.starts_with('.') != hidden
-                || (!query.is_empty() && !name.to_lowercase().contains(&query))
+                || (!query.is_empty() && !label.to_lowercase().contains(&query))
             {
                 continue;
             }
             rows.push(MusicEntry {
                 name: name.as_str().into(),
+                label: label.into(),
                 folder: *folder,
                 selected: false,
             });
@@ -390,6 +522,10 @@ fn connect(window: &MusicPicker, dialog: &Rc<RefCell<Dialog>>) {
         let mut state = owner.borrow_mut();
         state.cancel.store(true, Ordering::Release);
         state.choice = None;
+        if let Some(service) = &mut state.service {
+            service.return_to_login = false;
+            service.close();
+        }
         state.listing = None;
         if let Some(window) = weak.upgrade() {
             window.set_account("".into());
@@ -419,6 +555,10 @@ fn connect(window: &MusicPicker, dialog: &Rc<RefCell<Dialog>>) {
             state.entries.clear();
             // A pasted IPv4 address can open SMB directly even from a local listing.
             let address = window.get_path();
+            let (scheme, authority, _) = server_parts(&address);
+            if authority.contains(':') || matches!(scheme, "http://" | "https://") {
+                window.set_port("".into());
+            }
             let host = address.split(['/', ':']).next().unwrap_or_default();
             if Path::new(address.as_str()).is_absolute() {
                 window.set_prefix("".into());
@@ -439,14 +579,16 @@ fn connect(window: &MusicPicker, dialog: &Rc<RefCell<Dialog>>) {
     connect_remote(window, dialog);
 }
 
-/// Network opens the history form. Only a scoped Play request can retry a saved login.
+/// Network and Jellyfin open their respective login forms. Only a scoped Play request can retry a saved login.
 fn connect_history(window: &MusicPicker, dialog: &Rc<RefCell<Dialog>>) {
     let owner = dialog.clone();
     let weak = window.as_weak();
     window.on_network(move || {
         if let Some(window) = weak.upgrade() {
             let mut state = owner.borrow_mut();
-            if state.profile.is_some() {
+            if window.get_jellyfin() && state.resume_service && state.resume.is_none() {
+                state.choice = Some(Choice::ShowService);
+            } else if state.profile.is_some() {
                 state.start(&window, Ok(Request::Recent), false);
             }
         }
@@ -473,6 +615,20 @@ fn connect_history(window: &MusicPicker, dialog: &Rc<RefCell<Dialog>>) {
 fn connect_navigation(window: &MusicPicker, dialog: &Rc<RefCell<Dialog>>) {
     let weak = window.as_weak();
     let owner = dialog.clone();
+    window.on_port_hint(|prefix, address| port_hint(&prefix, &address).into());
+    let picker = window.as_weak();
+    window.on_port_edited(move || {
+        let Some(window) = picker.upgrade() else {
+            return;
+        };
+        let address = window.get_path();
+        let (scheme, authority, path) = server_parts(&address);
+        // Keep only one explicit port visible, even for a pasted URL or saved address.
+        if let Some((host, _)) = inline_port(authority) {
+            window.set_path(format!("{scheme}{host}{path}").into());
+        }
+        window.set_error("".into());
+    });
     window.on_browse(move |address| {
         if let Some(window) = weak.upgrade() {
             let mut state = owner.borrow_mut();
@@ -558,6 +714,66 @@ pub(crate) struct Explorer {
 }
 
 impl Explorer {
+    /// Allow the Library to return to an authenticated browser without another login.
+    pub fn service_active(&self) -> bool {
+        self.dialog
+            .borrow()
+            .service
+            .as_ref()
+            .is_some_and(service::Browser::visible)
+    }
+
+    /// Return the live catalog when its native view closes, freeing the ordinary file picker.
+    pub fn take_hidden_service(&self, tray: bool) -> Option<Browser> {
+        let mut state = self.dialog.borrow_mut();
+        let browser = state.service.as_ref()?;
+        if tray {
+            browser.hide();
+        }
+        if browser.active() && !browser.visible() {
+            return state.service.take();
+        }
+        None
+    }
+
+    /// Offer the existing catalog only through the Jellyfin shortcut, never on a playback retry.
+    pub fn allow_service_resume(&self, available: bool) {
+        self.dialog.borrow_mut().resume_service = available;
+    }
+
+    /// Restore the same model, login and navigation stack without another server request.
+    pub fn resume_service(&self, browser: Browser) {
+        browser.present();
+        let _ = self.window.hide();
+        self.dialog.borrow_mut().service = Some(browser);
+    }
+
+    /// Keep the shared Library decision on top of the modeless service.
+    pub fn import_menu(&self, visible: bool) {
+        if let Some(browser) = self.dialog.borrow_mut().service.as_mut() {
+            browser.import_menu(visible);
+        }
+    }
+
+    /// Raise the service without changing its current page or loading another request.
+    pub fn present_service(&self) {
+        if let Some(browser) = self.dialog.borrow().service.as_ref() {
+            browser.present();
+        }
+    }
+
+    /// Project the foreground catalog through the same filter as the hidden session.
+    pub fn service_page(&self) -> Option<resolibre_link::ServicePage> {
+        self.dialog.borrow().service.as_ref()?.remote_page()
+    }
+
+    /// Queue a paired gesture alongside local window gestures.
+    pub fn browse(&self, page: u64, intent: resolibre_link::Browse) {
+        if let Some(browser) = self.dialog.borrow_mut().service.as_mut() {
+            browser.browse(page, intent);
+        }
+    }
+
     /// Open one modeless chooser. Discovered locations never trigger a share connection.
     pub fn show(main: &crate::PlayerWindow, append: bool) -> Result<Self, &'static str> {
         let profile = if cfg!(test) {
@@ -606,6 +822,7 @@ impl Explorer {
         // Compiled UI tests supply their own isolated directory after opening the window.
         if let Some((request, path)) = resume {
             if let Some(recent) = Recent::for_track(None, &path) {
+                window.set_port("".into());
                 window.set_path(recent.address.into());
             }
             dialog.borrow_mut().resume = Some((request, path));
@@ -628,12 +845,23 @@ impl Explorer {
     pub fn poll(&self) -> Option<(Choice, bool)> {
         let mut state = self.dialog.borrow_mut();
         state.poll(&self.window);
+        if let Some(service) = &mut state.service {
+            let selection = service.poll();
+            if service.finished() {
+                if service.return_to_login {
+                    let _ = self.window.show();
+                }
+                state.service = None;
+            }
+            return selection.map(|choice| (choice, false));
+        }
         state.choice.take().map(|choice| (choice, state.offer))
     }
 
     /// Retire the window only after any outstanding operation has been reaped.
     pub fn finished(&self) -> bool {
-        !self.window.window().is_visible() && self.dialog.borrow().job.is_none()
+        let state = self.dialog.borrow();
+        !self.window.window().is_visible() && state.job.is_none() && state.service.is_none()
     }
 }
 

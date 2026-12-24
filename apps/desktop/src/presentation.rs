@@ -11,13 +11,15 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod browser;
-use browser::DropBatch;
+use browser::LibraryImport;
+mod playlists;
 mod presets;
 mod reset;
 
 pub struct Controller {
     pub(crate) devices: Option<crate::devices::Hub>,
     session: Session,
+    playlists: playlists::State,
     storage: Option<crate::session_store::SessionStore>,
     pending_presets: Option<std::path::PathBuf>,
     reset: reset::ResetState,
@@ -28,9 +30,11 @@ pub struct Controller {
     preset_export: Option<resolibre_core::equalizer::preset::Preset>,
     preset_draft: Option<resolibre_core::equalizer::Equalizer>,
     picker: Option<crate::picker::music::Explorer>,
+    automatic: crate::picker::music::AutoLogin,
+    background: Option<crate::picker::music::Browser>,
     offered_reconnect: Option<(u64, u64)>,
     imports: crate::file_import::Importer,
-    dropped: Option<DropBatch>,
+    pending_import: Option<LibraryImport>,
     expected_revision: u64,
     queue_revision: u64,
     analysis_pending: usize,
@@ -62,9 +66,12 @@ impl Controller {
             preset_export: None,
             preset_draft: None,
             picker: None,
+            automatic: Default::default(),
+            background: None,
             offered_reconnect: None,
             imports: Default::default(),
-            dropped: None,
+            pending_import: None,
+            playlists: Default::default(),
             expected_revision: 0,
             queue_revision: 0,
             analysis_marks: Default::default(),
@@ -89,7 +96,10 @@ impl Controller {
         }
         self.analysis_pending = snapshot.analysis_pending;
         if !std::sync::Arc::ptr_eq(&self.analysis_marks, &snapshot.library_analysis) {
-            window.set_analysis_states(Marks::project(&snapshot.library_analysis));
+            window.set_analysis_states(Marks::project(
+                &snapshot.library_analysis,
+                &snapshot.library_bpm,
+            ));
             self.analysis_marks = snapshot.library_analysis.clone();
         }
         let complete = self
@@ -187,7 +197,16 @@ impl Controller {
         match result {
             Ok(Some(saved)) => {
                 saved.interface.apply(window);
-                match self.session.submit(Command::Restore(saved.audio)) {
+                // Restore must be the first worker command. Wait for the saved order too.
+                let restored = self.session.submit(Command::Restore(saved.audio));
+                let order = saved.interface.library_order;
+                let ready = restored.and_then(|revision| {
+                    if order == crate::LibraryOrder::Queue {
+                        return Ok(revision);
+                    }
+                    self.session.submit(Command::SetLibraryOrder(order.into()))
+                });
+                match ready {
                     Ok(revision) => {
                         self.expected_revision = revision;
                         self.restore_revision = Some(revision);
@@ -223,18 +242,25 @@ impl Controller {
 
     /// Rejects stale observations until the latest accepted command is processed.
     pub fn submit(&mut self, window: &PlayerWindow, command: Command) {
+        self.try_submit(window, command);
+    }
+
+    /// Return whether the worker accepted the intent before storing its preference.
+    fn try_submit(&mut self, window: &PlayerWindow, command: Command) -> bool {
         if self.close_started.is_some() || self.restoring() {
             window.set_error_message("Session is starting or closing; please wait".into());
-            return;
+            return false;
         }
         match self.session.submit(command) {
             Ok(revision) => {
                 self.expected_revision = revision;
                 self.local_error = None;
+                true
             }
             Err(message) => {
                 self.local_error = Some(message.into());
                 window.set_error_message(message.into());
+                false
             }
         }
     }
@@ -257,10 +283,13 @@ impl Controller {
             if let Some(picker) = &self.picker {
                 picker.window.invoke_cancel();
             }
+            if let Some(browser) = &mut self.background {
+                browser.close();
+            }
             self.preset_picker = None;
             self.preset_export = None;
             self.preset_draft = None;
-            self.dropped = None;
+            self.pending_import = None;
             self.imports.close();
         }
     }
@@ -271,6 +300,7 @@ impl Controller {
             return;
         }
         self.poll_storage(window);
+        self.poll_playlists(window);
         window.set_settings_loading(self.restoring());
         let snapshot = self.session.snapshot();
         if !self.restoring()
@@ -278,7 +308,7 @@ impl Controller {
             && let Some(store) = self.storage.as_mut()
         {
             store.observe(crate::session_store::StoredSession {
-                audio: snapshot.saved.clone(),
+                audio: playlists::persistent_audio(&snapshot),
                 interface: crate::interface_state::InterfaceState::capture(window),
             });
         }
@@ -287,8 +317,14 @@ impl Controller {
         if let Some(started) = self.close_started {
             window.set_drop_menu(false);
             self.poll_picker(window);
-            let imports_finished = self.imports.close() && self.picker.is_none();
-            if self.restoring() || snapshot.revision < self.expected_revision {
+            let imports_finished = self.imports.close()
+                && self.picker.is_none()
+                && self.background.is_none()
+                && !self.automatic.busy();
+            if self.playlists.busy()
+                || self.restoring()
+                || snapshot.revision < self.expected_revision
+            {
                 window.set_error_message("Finishing session changes…".into());
                 return;
             }
@@ -344,7 +380,12 @@ impl Controller {
             return;
         }
         if let Some(devices) = self.devices.as_mut() {
-            let incoming = devices.tick(window, &snapshot);
+            let incoming = devices.tick(
+                window,
+                &snapshot,
+                self.picker.as_ref(),
+                self.background.as_mut(),
+            );
             if let Some(command) = incoming {
                 self.submit(window, command);
             }
@@ -363,7 +404,7 @@ impl Controller {
         self.offer_reconnect(window, &snapshot);
         self.generation = snapshot.generation;
         if snapshot.queue_revision != self.queue_revision {
-            window.set_tracks(Tracks::all(&snapshot.tracks));
+            window.set_tracks(Tracks::from_snapshot(&snapshot));
             window.set_library_duration(crate::library_duration::total(&snapshot.tracks).into());
             self.queue_revision = snapshot.queue_revision;
         }
@@ -408,7 +449,7 @@ impl Controller {
         self.imports.inbox.clone()
     }
 
-    /// Expands dropped folders without blocking playback, then asks only for a nonempty queue.
+    /// Expand dropped folders without blocking playback and ignore empty results.
     fn poll_import(&mut self, window: &PlayerWindow) {
         if let Some(notice) = self.imports.take_notice() {
             self.local_error = Some(notice.into());
@@ -420,9 +461,9 @@ impl Controller {
                     self.imports.finish();
                 }
                 Ok(ready) => {
-                    self.offer_drop(
+                    self.offer_import(
                         window,
-                        DropBatch::Local(ready.selection.paths),
+                        LibraryImport::Local(ready.selection.paths),
                         ready.target == crate::file_import::Target::Playlist,
                         ready.position,
                     );
@@ -441,35 +482,50 @@ impl Controller {
         window.set_picking(self.imports.reserved());
     }
 
-    /// Keep native drops and browser drags on the same confirmation and cancellation path.
-    fn offer_drop(
+    /// Hold one complete selection until the receiving window confirms a Library operation.
+    fn offer_import(
         &mut self,
         window: &PlayerWindow,
-        batch: DropBatch,
+        batch: LibraryImport,
         library: bool,
         position: (f32, f32),
     ) {
+        if self.pending_import.is_some() {
+            return;
+        }
         if window.get_external() {
-            self.imports.finish();
+            if self.picker.is_none() {
+                self.imports.finish();
+                window.set_picking(false);
+            }
             window.set_import_status("".into());
             window.set_error_message("Switch to This PC to import music".into());
             return;
         }
+
         self.local_error = None;
-        window.set_drop_playlist(library && window.get_playlist_visible());
-        window.set_drop_x(position.0);
-        window.set_drop_y(position.1);
-        self.dropped = Some(batch);
-        if self.session.snapshot().tracks.is_empty() {
-            self.choose_drop(window, 0);
+        let snapshot = self.session.snapshot();
+        let saved = snapshot.library.as_ref().unwrap_or(&snapshot.saved);
+        let direct_play =
+            matches!(&batch, LibraryImport::Network(selection) if selection.starts_playback());
+        self.pending_import = Some(batch);
+        if saved.paths.is_empty() || direct_play {
+            self.choose_import(window, 0);
+            return;
+        }
+        if let Some(picker) = &self.picker {
+            picker.import_menu(true);
         } else {
+            window.set_drop_playlist(library && window.get_playlist_visible());
+            window.set_drop_x(position.0);
+            window.set_drop_y(position.1);
             window.set_drop_menu(true);
             window.set_import_status("Add music or replace the library?".into());
         }
     }
 
     /// Consumes one menu decision through shared session commands; dismissal changes nothing.
-    pub fn choose_drop(&mut self, window: &PlayerWindow, choice: i32) {
+    fn choose_import(&mut self, window: &PlayerWindow, choice: i32) {
         if choice != -1 && choice != 0 && choice != 1 {
             return;
         }
@@ -477,25 +533,42 @@ impl Controller {
         if choice >= 0 && (self.close_started.is_some() || self.restoring()) {
             return;
         }
-        let Some(ready) = self.dropped.take() else {
+        let Some(ready) = self.pending_import.take() else {
             return;
         };
         window.set_drop_menu(false);
         window.set_import_status("".into());
-        window.set_picking(false);
-        self.imports.finish();
+        if let Some(picker) = &self.picker {
+            picker.import_menu(false);
+        } else {
+            window.set_picking(false);
+            self.imports.finish();
+            if let Some(browser) = &mut self.background {
+                browser.finish_decision();
+            }
+        }
         if choice == -1 {
             return;
         }
         let command = match ready {
-            DropBatch::Local(paths) if choice == 1 => Command::Replace(paths),
-            DropBatch::Local(paths) => Command::Add(paths),
-            DropBatch::Network(batch) => Command::ImportNetwork {
+            LibraryImport::Local(paths) | LibraryImport::Open(paths) if choice == 1 => {
+                Command::Replace(paths)
+            }
+            LibraryImport::Open(paths) => Command::Open(paths),
+            LibraryImport::Folder(paths) => Command::ImportFolder {
+                paths,
+                replace: choice == 1,
+            },
+            LibraryImport::Local(paths) => Command::Add(paths),
+            LibraryImport::Network(batch) => Command::ImportNetwork {
                 batch,
                 replace: choice == 1,
             },
         };
         self.submit(window, command);
+        if self.picker.is_some() && !window.get_playlist_visible() {
+            window.invoke_show_library();
+        }
     }
 }
 
@@ -516,8 +589,12 @@ fn show_snapshot(window: &PlayerWindow, snapshot: &Snapshot) {
     crate::playback_edges::show(window, snapshot);
     let incoming = snapshot.audible_next;
     let display_next = snapshot.display_next && incoming.is_some();
-    if snapshot.network && snapshot.current.is_none() {
-        window.set_track_title("Network track".into());
+    if snapshot.network && (snapshot.current.is_none() || snapshot.catalog_preview.is_some()) {
+        let title = snapshot
+            .catalog_preview
+            .as_ref()
+            .map_or("Network track", |item| item.title.as_str());
+        window.set_track_title(title.into());
     } else if let Some(track) = snapshot
         .current
         .and_then(|index| snapshot.tracks.get(index))
@@ -667,6 +744,20 @@ pub fn connect(window: &PlayerWindow, controller: &Rc<RefCell<Controller>>) {
             }
         });
     }
+    let weak = window.as_weak();
+    let owner = Rc::downgrade(controller);
+    window.on_choose_library_order(move |order| {
+        let (Some(window), Some(owner)) = (weak.upgrade(), owner.upgrade()) else {
+            return;
+        };
+        if window.get_external() || !window.get_playlists_label().is_empty() {
+            return;
+        }
+        let command = Command::SetLibraryOrder(order.into());
+        if owner.borrow_mut().try_submit(&window, command) {
+            window.set_library_order(order);
+        }
+    });
     let reset_window = window.as_weak();
     let reset_controller = controller.clone();
     window.on_reset_application(move || {
@@ -679,10 +770,13 @@ pub fn connect(window: &PlayerWindow, controller: &Rc<RefCell<Controller>>) {
     let weak = window.as_weak();
     let owner = Rc::downgrade(controller);
     window.on_drop_choice(move |choice| {
-        if let (Some(window), Some(controller)) = (weak.upgrade(), owner.upgrade()) {
-            controller.borrow_mut().choose_drop(&window, choice);
+        if let (Some(window), Some(controller)) = (weak.upgrade(), owner.upgrade())
+            && window.get_drop_menu()
+        {
+            controller.borrow_mut().choose_import(&window, choice);
         }
     });
+    playlists::connect(window, controller);
     crate::equalizer::connect(window, controller);
     crate::transport_scan::connect(window, controller);
     crate::playback_edges::connect(window, controller);
@@ -961,12 +1055,16 @@ mod mix_view_tests {
         let window = PlayerWindow::new().unwrap();
         let tracks = [
             TrackLabel {
+                network: false,
+                lossless: false,
                 id: 1,
                 title: "Outgoing".into(),
                 search_text: String::new(),
                 duration_seconds: Some(16),
             },
             TrackLabel {
+                network: false,
+                lossless: false,
                 id: 2,
                 title: "Incoming".into(),
                 search_text: String::new(),

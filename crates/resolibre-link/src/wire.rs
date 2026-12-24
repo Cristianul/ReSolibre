@@ -490,6 +490,7 @@ mod tests {
         let code = pc.view().0;
         pc.confirm(&code);
         sleep(PERIOD * 2);
+        assert!(!pc.has_authenticated_peer());
         assert!(a.0.lock().unwrap().is_none() && b.0.lock().unwrap().is_none());
         assert!(phone.view().1.is_none());
         phone.confirm(&code);
@@ -503,8 +504,10 @@ mod tests {
 
         let (pc, phone) = open_pair(a.clone(), b.clone());
         until(|| pc.view().1.is_some() && phone.view().1.is_some());
+        assert!(pc.has_authenticated_peer());
         let remote = pc.0.lock().unwrap().remote_key.unwrap();
         pc.stop();
+        assert!(!pc.has_authenticated_peer());
         pc.1.forget(Some(remote));
         until(|| pc.1.status() == (0, ""));
         drop((pc, phone));
@@ -575,6 +578,25 @@ mod tests {
         }
         let cover: std::sync::Arc<str> = crate::artwork(&vec![44; crate::RGB]).unwrap().into();
         let mut state = State {
+            service: Some(crate::ServicePage {
+                page: 19,
+                heading: "Albums".into(),
+                libraries: vec!["Music".into()],
+                library: 0,
+                section: 1,
+                offset: 0,
+                total: 1,
+                busy: false,
+                failed: false,
+                back: false,
+                rows: vec![crate::ServiceRow {
+                    title: "Album".into(),
+                    detail: "Artist".into(),
+                    seconds: 0,
+                    playable: false,
+                    collection: true,
+                }],
+            }),
             title: "Cântec".into(),
             revision: 7,
             duration: 200,
@@ -595,6 +617,30 @@ mod tests {
                 .collect();
             phone.update(state.clone());
             pc.loaded() == 103
+        });
+        assert_eq!(pc.view().1.unwrap().service.unwrap().rows[0].title, "Album");
+        assert!(!pc.send(
+            7,
+            Action::Service {
+                page: 18,
+                intent: crate::Browse::Activate(0)
+            }
+        ));
+        assert!(pc.send(
+            7,
+            Action::Service {
+                page: 19,
+                intent: crate::Browse::Activate(0)
+            }
+        ));
+        until(|| {
+            matches!(
+                phone.update(state.clone()),
+                Some(Action::Service {
+                    page: 19,
+                    intent: crate::Browse::Activate(0)
+                })
+            )
         });
         assert!(pc.send(7, Action::Seek(42)));
         until(|| matches!(phone.update(state.clone()), Some(Action::Seek(42))));

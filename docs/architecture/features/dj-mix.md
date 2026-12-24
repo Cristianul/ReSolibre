@@ -23,7 +23,7 @@ MIX follows queue shuffle/repeat. Local rhythm uses one worker, a 10 s deadline
 and two cached recordings. The current 64 s excerpt and full timeline precede
 lookahead and plots. MIX-off keeps current BPM. Check file and stream before overlap.
 [Network](network-playback.md) imports use completed analysis matching the live
-SMB/SFTP file and account. Missing evidence and FTP(S) use ordinary crossfade.
+SMB/SFTP file or Jellyfin ETag and account. Otherwise MIX crossfades.
 Local and remote players can overlap. Preview has no queue target.
 
 Overlap targets 10% of the shorter track (24 seconds for four-minute songs).

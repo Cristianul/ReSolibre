@@ -4,7 +4,7 @@ use super::Snapshot;
 use crate::{LocalPlayer, original_audio::SourceKey, rhythm_analysis::RhythmJob};
 use resolibre_core::{
     analysis::tempo::TempoReport,
-    queue::{Advance, Queue, RepeatMode},
+    queue::{Queue, RepeatMode},
 };
 use std::{collections::VecDeque, fs::File, path::PathBuf, sync::Arc};
 
@@ -29,6 +29,16 @@ struct Cached {
     whole: bool,
 }
 
+/// Inputs that can change the predicted successor without editing the saved paths.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TargetSignature {
+    generation: u64,
+    shuffle: bool,
+    repeat: RepeatMode,
+    mix_enabled: bool,
+    playback_revision: u64,
+}
+
 #[derive(Default)]
 pub(super) struct RhythmRuntime {
     persistent: Option<Arc<crate::analysis_cache::CacheConfig>>,
@@ -37,7 +47,7 @@ pub(super) struct RhythmRuntime {
     target_whole: bool,
     whole_attempted: Option<u64>,
     cancelled: bool,
-    signature: Option<(u64, bool, RepeatMode, bool)>,
+    signature: Option<TargetSignature>,
     queue_paths: Option<std::sync::Weak<[PathBuf]>>,
     current: Option<u64>,
     current_key: Option<SourceKey>,
@@ -248,12 +258,13 @@ impl RhythmRuntime {
 
     /// Recomputes lookahead only when queue intent changes, using the core's real shuffle/repeat rules.
     fn select_targets(&mut self, queue: &Queue<PathBuf>, snapshot: &mut Snapshot) {
-        let signature = (
-            snapshot.generation,
-            queue.shuffle(),
-            queue.repeat(),
-            snapshot.mix_enabled,
-        );
+        let signature = TargetSignature {
+            generation: snapshot.generation,
+            shuffle: queue.shuffle(),
+            repeat: queue.repeat(),
+            mix_enabled: snapshot.mix_enabled,
+            playback_revision: queue.playback_revision(),
+        };
         // Label and duration updates change the UI revision many times during a
         // large import. Only queue edits replace the shared list of sources.
         let paths = Arc::downgrade(&snapshot.saved.paths);
@@ -268,7 +279,7 @@ impl RhythmRuntime {
         self.queue_paths = Some(paths);
         let generation_changed = self
             .signature
-            .is_none_or(|previous| previous.0 != snapshot.generation);
+            .is_none_or(|previous| previous.generation != snapshot.generation);
         if generation_changed {
             // An in-flight job belongs to its original generation. Even the same
             // queue occurrence may now refer to externally replaced source bytes.
@@ -279,7 +290,7 @@ impl RhythmRuntime {
         }
         if self
             .signature
-            .is_some_and(|previous| previous.3 != snapshot.mix_enabled)
+            .is_some_and(|previous| previous.mix_enabled != snapshot.mix_enabled)
         {
             self.attempted.clear();
             self.whole_attempted = None;
@@ -287,13 +298,11 @@ impl RhythmRuntime {
         }
         self.signature = Some(signature);
         self.current = queue.current_id();
-        self.next_index = if snapshot.mix_enabled {
-            queue.clone().advance(Advance::Ended)
-        } else {
-            None
-        };
+        // Full analysis always prepares the successor. Only MIX needs a separate rhythm probe.
+        self.next_index = queue.next_on_end();
         self.next = self
             .next_index
+            .filter(|_| snapshot.mix_enabled)
             .map(|index| &queue.entries()[index])
             .filter(|entry| {
                 Some(entry.id) != self.current && !crate::network::is_remote(&entry.source)
@@ -361,4 +370,27 @@ fn current_input(player: &mut LocalPlayer) -> Result<(File, SourceKey), ()> {
     let stream = player.audio_stream_index().map_err(|_| ())?;
     let key = SourceKey::read(&file, stream).map_err(|_| ())?;
     Ok((file, key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sort-only change must retarget both automatic analysis and the incoming player.
+    #[test]
+    fn lookahead_tracks_library_order_without_reopening_the_current_source() {
+        let mut queue = Queue::default();
+        queue.replace(vec!["z".into(), "a".into(), "m".into()]);
+        let mut snapshot = Snapshot::default();
+        let mut runtime = RhythmRuntime::default();
+        for mix_enabled in [false, true] {
+            snapshot.mix_enabled = mix_enabled;
+            queue.set_playback_order(None);
+            assert_eq!(runtime.mix_target(&queue, &mut snapshot), Some(1));
+            queue.set_playback_order(Some(Arc::from([0, 2, 1])));
+            assert_eq!(runtime.mix_target(&queue, &mut snapshot), Some(2));
+            queue.set_playback_order(Some(Arc::from([1, 2, 0])));
+            assert_eq!(runtime.mix_target(&queue, &mut snapshot), None);
+        }
+    }
 }

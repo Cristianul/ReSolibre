@@ -1,9 +1,12 @@
+import { LibraryFilter, FilterMenu } from "components/library-filter.slint";
+import { ActionButton } from "components/controls.slint";
+import { NamedPlaylist, PlaylistAction, PlaylistMenu } from "components/playlist-menu.slint";
 import { ShortcutScope, ShortcutAction } from "components/keyboard-shortcuts.slint";
 import { ImportMenu } from "components/import-menu.slint";
 import { Branding } from "components/branding.slint";
 import { WindowDragArea, WindowSurface } from "components/window-header.slint";
 import { Theme } from "components/theme.slint";
-import { PlaylistPanel, TrackRow, AnalysisRow } from "components/playlist-panel.slint";
+import { PlaylistPanel, TrackRow, AnalysisRow, LibraryOrder } from "components/playlist-panel.slint";
 
 // Separate OS window; it contains no player/session state of its own.
 export component PlaylistWindow inherits Window {
@@ -20,6 +23,13 @@ export component PlaylistWindow inherits Window {
     background: transparent;
     default-font-family: "Sans Serif";
     default-font-size: 14px;
+    in property <[NamedPlaylist]> playlists;
+    in property <string> playlist-folder;
+    in property <string> playlists-status;
+    in property <string> playlists-label;
+    in property <bool> playlists-busy;
+    in property <int> playlists-done;
+    callback playlist-request(PlaylistAction, string, [string]);
     in property <[TrackRow]> tracks;
     in property <[AnalysisRow]> analysis-states;
     in property <int> analysis-pending;
@@ -35,12 +45,26 @@ export component PlaylistWindow inherits Window {
     in property <int> other-current: -1;
     in-out property <string> search-query;
     in-out property <bool> search-open;
-    out property <[TrackRow]> visible-tracks: root.filter-tracks(root.tracks, root.search-query);
+    private property <bool> library-active: !root.external && root.playlists-label == "";
+    in-out property <LibraryOrder> sort-order;
+    callback order-chosen(LibraryOrder);
+    in-out property <LibraryFilter> filters;
+    private property <LibraryFilter> empty-filters;
+    private property <LibraryFilter> active-filters: root.library-active ? root.filters : root.empty-filters;
+    private property <bool> filtered: root.active-filters != root.empty-filters;
+    private property <bool> needs-analysis: root.active-filters.analyzed
+        || root.active-filters.min-bpm != "" || root.active-filters.max-bpm != "";
+    in-out property <bool> filter-open;
+    pure callback validate-filter(LibraryFilter) -> string;
+    changed library-active => { root.filter-open = false; }
+    out property <[TrackRow]> visible-tracks: root.filter-tracks(root.tracks, root.search-query,
+        root.library-active ? root.sort-order : LibraryOrder.queue, root.active-filters,
+        root.needs-analysis ? root.analysis-states : []);
     out property <int> visible-current: root.current >= 0 && root.current < root.tracks.length
         ? root.find-track(root.visible-tracks, root.tracks[root.current].id) : -1;
     out property <int> visible-other-current: root.other-current >= 0 && root.other-current < root.tracks.length
         ? root.find-track(root.visible-tracks, root.tracks[root.other-current].id) : -1;
-    pure callback filter-tracks([TrackRow], string) -> [TrackRow];
+    pure callback filter-tracks([TrackRow], string, LibraryOrder, LibraryFilter, [AnalysisRow]) -> [TrackRow];
     pure callback find-track([TrackRow], string) -> int;
     pure callback limit-query(string) -> string;
     private property <bool> reveal-after-search;
@@ -61,22 +85,33 @@ export component PlaylistWindow inherits Window {
     callback prune-selection();
     changed visible-tracks => { root.prune-selection(); }
     pure callback contains-id([string], string) -> bool;
+    // A committed filter replaces the visible projection, keeping IDs and playback intact.
+    function apply-filter(value: LibraryFilter) {
+        root.filters = value;
+        root.playlist-scroll = 0px;
+        root.filter-open = false;
+        panel.focus-rows();
+    }
     // The shared view owns selection, scrolling and gesture cancellation.
     public function reveal-current() {
+        root.filter-open = false;
         if root.search-query != "" {
             root.reveal-after-search = true;
             root.search-query = "";
         }
+        if root.filtered && root.visible-current < 0 { root.filters = root.empty-filters; }
         panel.reveal-current();
     }
     // Cancel a view gesture without issuing a queue mutation.
-    public function cancel-interaction() { panel.cancel(); }
+    public function cancel-interaction() { root.filter-open = false; panel.cancel(); }
     in property <bool> external;
     in property <bool> picking;
+    in property <bool> service-active;
     in property <bool> closing;
     in property <string> error-message;
     in-out property <length> playlist-scroll: 0px;
     in property <bool> drop-menu;
+    changed drop-menu => { if root.drop-menu { root.cancel-interaction(); } }
     in property <bool> drop-playlist;
     in property <float> drop-x: 24;
     in property <float> drop-y: 48;
@@ -90,14 +125,28 @@ export component PlaylistWindow inherits Window {
     callback move-track(string, bool);
     callback reorder-track(string, string, bool);
 
+    private property <bool> menu-open;
+    private property <bool> adding;
+    private property <[string]> menu-ids;
+    private property <length> dropdown-top: 16px + 29px;
+    changed playlists-done => { root.menu-open = false; if !root.adding { root.search-query = ""; root.playlist-scroll = 0px; } }
+    changed external => { root.menu-open = false; }
+    // Refresh on each opening to pick up changes made outside the window.
+    function show-lists(adding: bool) {
+        panel.cancel();
+        root.adding = adding;
+        root.menu-ids = adding ? root.selected-ids : [];
+        root.menu-open = true;
+        root.playlist-request(PlaylistAction.refresh, "", root.menu-ids);
+    }
     callback focus-search();
-    focus-search => { panel.open-search(); }
+    focus-search => { root.filter-open = false; panel.open-search(); }
     callback shortcut(ShortcutAction);
     forward-focus: shortcuts;
     shortcuts := ShortcutScope {
         width: root.width; height: root.height;
         action(action) => { root.shortcut(action); }
-        blocked: root.closing || root.picking || root.drop-menu;
+        blocked: root.filter-open || panel.sort-open || root.menu-open || root.closing || root.picking || root.drop-menu;
         editing: panel.text-editing;
         // Passive margins and footer readouts move this window; rows and buttons keep their gestures.
         WindowDragArea {
@@ -108,6 +157,17 @@ export component PlaylistWindow inherits Window {
         VerticalLayout {
             padding: 10px; padding-top: 16px; padding-bottom: 16px;
             spacing: Theme.compact-gap;
+            if !root.external: ActionButton {
+                height: 29px; compact: true; show-icon: false; align-left: true;
+                caption: (root.menu-open ? @tr("Playlists ▴") : @tr("Playlists ▾"))
+                    + (root.playlists-label == "" ? "" : "    " + root.playlists-label);
+                label: @tr("Playlists"); active: root.menu-open;
+                enabled: !root.closing && (root.menu-open || !root.playlists-busy);
+                clicked => {
+                    if root.menu-open { root.menu-open = false; }
+                    else { root.show-lists(false); }
+                }
+            }
             if root.error-message != "" || root.import-status != "": Text {
                 text: root.error-message != "" ? root.error-message : root.import-status;
                 color: root.error-message != "" ? Theme.error : Theme.muted;
@@ -119,12 +179,17 @@ export component PlaylistWindow inherits Window {
                     analysis-states: root.analysis-states;
                     analysis-pending: root.analysis-pending; analysis-summary: root.analysis-summary;
                     analysis-state(states, id) => { root.analysis-state(states, id) }
+                    add-to-playlist => { root.show-lists(true); }
                     analyze-track(id) => { root.analyze-track(id); }
                     view-track-analysis(id) => { root.view-track-analysis(id); }
                     analyze-all => { root.analyze-all(); }
                     cancel-analysis => { root.cancel-analysis(); }
                     tracks: root.visible-tracks; current: root.visible-current; other-current: root.visible-other-current;
                     total-tracks: root.tracks.length; total-duration: root.total-duration;
+                    filter-active: root.filtered; filter-open: root.filter-open;
+                    open-filter => { root.filter-open = true; }
+                    allow-sort: root.library-active; sort-order <=> root.sort-order;
+                    order-chosen(order) => { root.order-chosen(order); }
                     search-query <=> root.search-query; search-open <=> root.search-open;
                     limit-query(query) => { root.limit-query(query) }
                     selected-ids <=> root.selected-ids;
@@ -132,7 +197,7 @@ export component PlaylistWindow inherits Window {
                 contains-id(ids, id) => { root.contains-id(ids, id) }
                 selected-id <=> root.selected-id; playing: root.playing;
                     motion-enabled: root.motion-enabled && !root.minimized; spectrum: root.spectrum;
-                    external: root.external; picking: root.picking; closing: root.closing;
+                    external: root.external; picking: root.picking; service-active: root.service-active; closing: root.closing;
                     scroll <=> root.playlist-scroll;
                     open-files => { panel.cancel(); root.open-files(); }
                     select-track(id) => { root.select-track(id); }
@@ -148,6 +213,25 @@ export component PlaylistWindow inherits Window {
             enabled: !root.closing;
             accessible-role: window-title-bar;
             accessible-label: @tr("Move library");
+        }
+        if root.filter-open && root.library-active: FilterMenu {
+            width: parent.width; height: parent.height;
+            current: root.filters;
+            anchor-x: holder.x + panel.filter-center;
+            anchor-y: holder.y + holder.height - Theme.compact-control;
+            validate(value) => { root.validate-filter(value) }
+            apply(value) => { root.apply-filter(value); }
+            reset => { root.apply-filter(root.empty-filters); }
+            dismiss => { root.filter-open = false; panel.focus-rows(); }
+        }
+        if root.menu-open: PlaylistMenu {
+            y: root.dropdown-top; width: parent.width; height: parent.height - self.y;
+            lists: root.playlists; adding: root.adding; location: root.playlist-folder;
+            busy: root.playlists-busy; status: root.playlists-status;
+            request(action, value) => {
+                root.playlist-request(action, value, root.menu-ids);
+            }
+            dismiss => { root.menu-open = false; }
         }
         ImportMenu {
             visible: root.drop-menu;

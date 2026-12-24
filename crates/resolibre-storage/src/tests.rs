@@ -200,13 +200,16 @@ fn track_source_hints_require_a_valid_full_report_in_the_same_profile() {
         !cache.has_track(&key).unwrap(),
         "rhythm alone has no full-analysis badge"
     );
-    cache.save_track(&key, &track()).unwrap();
+    let mut report = track();
+    report.tempo = rhythm();
+    cache.save_track(&key, &report).unwrap();
     drop(cache);
 
     let mut cache = fixture.cache();
     let hint = cache.track_source(&facts).unwrap().unwrap();
     assert_eq!(hint.digest, key.digest);
     assert!(cache.has_track(&hint).unwrap());
+    assert_eq!(cache.track_badge(&hint).unwrap().unwrap().bpm, Some(120.0));
     assert!(cache.track_source(&[8; 56]).unwrap().is_none());
     assert!(cache.track_source(&[7; 55]).is_err());
     assert!(cache.save_track_source(&[7; 55], &key).is_err());
@@ -459,6 +462,7 @@ fn tempo_upgrade_preserves_unrelated_profile_data() {
         let key = identity();
         let facts = [3; 56];
         let record = metadata::Metadata {
+            lossless: Some(true),
             title: Some("Retained title".into()),
             search_text: "retained title artist".into(),
             duration_seconds: Some(240),
@@ -807,6 +811,7 @@ fn metadata_restart_bounds_and_corruption() {
     let other = Fixture::new();
     let key = [1_u8; 56];
     let record = metadata::Metadata {
+        lossless: Some(true),
         title: Some("Title".into()),
         search_text: "artist\ntitle".into(),
         duration_seconds: Some(103),
@@ -831,6 +836,7 @@ fn metadata_restart_bounds_and_corruption() {
     assert!(cache.metadata(&key).unwrap().is_none());
     let mut cache = fixture.cache();
     let oversized = metadata::Metadata {
+        lossless: Some(true),
         title: None,
         search_text: "x".repeat(8193),
         duration_seconds: None,
@@ -842,10 +848,11 @@ fn metadata_restart_bounds_and_corruption() {
         .execute_batch(
             "DELETE FROM media_v2;
         WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<50000)
-        INSERT INTO media_v2 SELECT CAST(printf('%056d',n) AS BLOB),NULL,'old','old',1,0 FROM rows;",
+        INSERT INTO media_v2(identity,hash,title,search,duration,accessed) SELECT CAST(printf('%056d',n) AS BLOB),NULL,'old','old',1,0 FROM rows;",
         )
         .unwrap();
     let newest = metadata::Metadata {
+        lossless: Some(true),
         title: Some("new".into()),
         search_text: "new".into(),
         duration_seconds: Some(2),
@@ -907,6 +914,7 @@ fn network_records_survive_report_eviction_and_reject_invalid_data() {
     let key = [2; 32];
     let audio = identity();
     let labels = metadata::Metadata {
+        lossless: Some(true),
         title: Some("Song".into()),
         search_text: "album".into(),
         duration_seconds: Some(23),
@@ -942,7 +950,7 @@ fn measure_full_media_index() {
         .connection
         .execute_batch(
             "WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<50000)
-         INSERT INTO media_v2 SELECT randomblob(32),randomblob(32),
+         INSERT INTO media_v2(identity,hash,title,search,duration,accessed) SELECT randomblob(32),randomblob(32),
          printf('Artist %03d – Song %05d',i%999,i),
          printf('artist %03d\nsong %05d\nalbum %04d\n2026',i%999,i,i/10),240,1700000000000+i
          FROM rows;",
@@ -965,4 +973,96 @@ fn measure_full_media_index() {
         .len();
     println!("{rows} records, {text} text bytes, {bytes} database bytes");
     assert!(bytes < files::MAX_DATABASE_BYTES);
+}
+
+/// Old facts remain usable after migration. Labels never cross profiles, accounts or source types.
+#[test]
+fn label_links_survive_upgrade_and_follow_eviction() {
+    let profile = Fixture::new();
+    let mut before = profile.cache();
+    let facts = [7; 32];
+    let row = metadata::Metadata {
+        lossless: Some(true),
+        title: Some("Cached".into()),
+        search_text: "cached".into(),
+        duration_seconds: Some(87),
+    };
+    before.save_metadata(&facts, &row).unwrap();
+    before
+        .connection
+        .execute_batch("DROP TABLE label_links; PRAGMA user_version=7;")
+        .unwrap();
+    drop(before);
+    let account = metadata::network_reference("smb://nas/share/song.flac", "listener");
+    let other = metadata::network_reference("smb://nas/share/song.flac", "other");
+    let upgraded = profile.cache();
+    upgraded.link_network_hit(&account, &facts).unwrap();
+    assert!(upgraded.linked_metadata(&account, true).unwrap().is_none());
+    assert!(upgraded.linked_metadata(&other, false).unwrap().is_none());
+    assert!(
+        Fixture::new()
+            .cache()
+            .linked_metadata(&account, false)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        upgraded.linked_metadata(&account, false).unwrap(),
+        Some(row)
+    );
+    upgraded
+        .connection
+        .execute("DELETE FROM media_v2", [])
+        .unwrap();
+    let count: u32 = upgraded
+        .connection
+        .query_row("SELECT count(*) FROM label_links", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+/// An upgrade keeps old labels and reports. Only a later codec observation can set Lossless.
+#[test]
+fn older_labels_gain_a_nullable_codec_flag() {
+    let fixture = Fixture::new();
+    let mut cache = fixture.cache();
+    let key = [5; 56];
+    let row = metadata::Metadata {
+        title: Some("Kept".into()),
+        search_text: "old".into(),
+        duration_seconds: Some(187),
+        lossless: None,
+    };
+    cache.save_metadata(&key, &row).unwrap();
+    cache.save_track(&identity(), &track()).unwrap();
+    cache
+        .connection
+        .execute_batch("ALTER TABLE media_v2 DROP COLUMN lossless; PRAGMA user_version=8;")
+        .unwrap();
+    drop(cache);
+
+    let mut upgraded = fixture.cache();
+    assert_eq!(upgraded.metadata(&key).unwrap(), Some(row));
+    assert!(upgraded.has_track(&identity()).unwrap());
+    assert!(
+        upgraded
+            .connection
+            .execute("UPDATE media_v2 SET lossless=2", [])
+            .is_err()
+    );
+    upgraded
+        .save_metadata(
+            &key,
+            &metadata::Metadata {
+                title: None,
+                search_text: "refreshed".into(),
+                duration_seconds: Some(187),
+                lossless: Some(true),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        upgraded.metadata(&key).unwrap().unwrap().lossless,
+        Some(true)
+    );
 }

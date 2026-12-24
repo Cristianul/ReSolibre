@@ -1,15 +1,16 @@
 # Desktop rules
 
-Follow [root rules](../../AGENTS.md) and the
-[desktop map](../../docs/architecture/desktop-project-map.md). A local Slint UI exists;
-full skin, accessibility and performance feasibility remains to be validated.
+Follow [root](../../AGENTS.md) and [map](../../docs/architecture/desktop-project-map.md).
+Slint skins, accessibility and performance need validation.
+
+For Linux user test builds, update and verify the binary launched by the
+existing ReSolibre `.desktop` entry. Preserve the launcher and profile.
 
 ## Shared presentation
 
-- Desktop owns composition, focus, selections and drafts; core owns playback,
-  queue, sources and EQ. Both layouts use one session and preserve it on switch.
-- Views, menus and hotkeys call shared feature actions/configuration; keep only
-  presentation and platform input handling here.
+- Desktop owns UI, focus, selection, drafts and platform input. Core owns playback,
+  queue, sources and EQ. Keep one session across layouts.
+- Share feature actions and configuration across views, menus and hotkeys.
 - Build shared button, slider, input, list, overlay/dialog and Icon primitives
   before feature-local widgets. Wrap third-party controls; use explicit values/
   events. Domain state does not live in presentation bindings.
@@ -41,8 +42,8 @@ full skin, accessibility and performance feasibility remains to be validated.
 Use the [test plan](../../docs/testing/test-plan.md): real desktop journeys,
 component behavior, layout changes during playback, accessibility, theme
 failure/stale-work cases, connected regressions and security risks.
-Update docs/maps in the same task; explicitly track new relevant files and
-run `python3 tools/check_docs.py`, counting both guidance files within 32 KiB.
+Update docs/maps now. Track new files and run `python3 tools/check_docs.py`
+(32 KiB including both rule files).
 Future web/mobile get scoped rules when created; a React/TypeScript client must
 apply the complete white-label frontend template, including API/storage
 boundaries, controlled inputs, responsive checks and real-browser journeys.

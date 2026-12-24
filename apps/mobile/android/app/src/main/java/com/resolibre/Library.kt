@@ -13,11 +13,15 @@ internal data class Track(
     val artist: String,
     val album: Long,
     val ms: Long,
+    val source: JellyfinAudio? = null,
 ) {
-    /** Only resolve numeric IDs returned by the local audio provider. */
+    /** Use opaque queue IDs for streams, including when rebuilding a clipped item. */
     fun item(): MediaItem =
         MediaItem.Builder()
-            .setUri(ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, id))
+            .setUri(
+                if (source == null) ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, id)
+                else android.net.Uri.parse("jellyfin:$id")
+            )
             .setMediaId(id.toString())
             .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).build())
             .build()

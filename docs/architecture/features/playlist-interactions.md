@@ -37,12 +37,13 @@ hosts, offscreen rows and reorder drags suspend motion; only active overflow rea
 the frame clock. Text remains complete for accessibility and main-title clicks
 retain the existing Library reveal action.
 
-Right-click preserves a selected group or targets one other row. **Analyze selected**
+Right-click targets one row or the selected group for [Add to playlist](named-playlists.md). **Analyze selected**
 and **Delete** dispatch one bounded command each. The footer analyzes the selection
 when multiple rows are selected and no batch is active. Escape closes the menu.
 Delete removes occurrences only. Removing current audio stops playback and selects
 the next survivor or the last remaining row. Other removals preserve playback.
 
+[Sort](library-search.md) suspends manual reordering until Queue order is restored.
 Dragging beyond 6 logical pixels displays an insertion line. Edge autoscroll runs
 only during a drag. Release inside the list submits one `QueueAction::MoveTo` with
 source/target occurrence IDs and before/after placement. No intermediate edits are

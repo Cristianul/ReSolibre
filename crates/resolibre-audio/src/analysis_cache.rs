@@ -66,8 +66,31 @@ impl CacheConfig {
         Some(record.into())
     }
 
+    /// Only publish the offline alias after a remote file has passed its freshness check.
+    pub(crate) fn link_network_hit(&self, reference: &[u8; 32], facts: &[u8; 32]) {
+        if let Some(database) = self.database()
+            && database.link_network_hit(reference, facts).is_err()
+        {
+            self.warn();
+        }
+    }
+
+    /// Resolve a byte-identical local copy independently of its name and file system.
+    pub(crate) fn copied_labels(&self, reference: &[u8; 32]) -> Option<crate::metadata::Details> {
+        self.database()?
+            .linked_metadata(reference, true)
+            .inspect_err(|_| self.warn())
+            .ok()?
+            .map(Into::into)
+    }
+
     /// A failed cache write never prevents displaying fresh tags.
-    pub(crate) fn save_labels(&self, facts: &[u8], details: &crate::metadata::Details) {
+    pub(crate) fn save_labels(
+        &self,
+        facts: &[u8],
+        details: &crate::metadata::Details,
+        reference: Option<&[u8; 32]>,
+    ) {
         let Some(mut database) = self.database() else {
             return;
         };
@@ -75,8 +98,12 @@ impl CacheConfig {
             title: details.title.clone(),
             search_text: details.search_text.clone(),
             duration_seconds: details.duration_seconds,
+            lossless: details.lossless,
         };
-        if database.save_metadata(facts, &record).is_err() {
+        if database
+            .save_linked_metadata(facts, &record, reference)
+            .is_err()
+        {
             self.warn();
         }
     }

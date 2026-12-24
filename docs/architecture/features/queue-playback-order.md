@@ -12,8 +12,11 @@ The [local player](local-desktop-player.md) owns native lifecycle/input bounds.
 
 ## Current Behavior
 
-Core owns traversal and the Back threshold. Shuffle/Repeat default to Off; [settings persist](session-persistence.md). UI mirrors worker
-availability. Mode changes preserve playback, pause, gain and displayed order.
+Core owns traversal and Back timing. Shuffle and Repeat start Off and [persist](session-persistence.md).
+Without Shuffle, Next, Back and EOF follow Library sort across all search results
+and hidden rows. Sorting preserves manual indices, selection and playback.
+`Queue::next_on_end` predicts analysis and MIX without changing history.
+UI reflects worker availability.
 
 Back restarts the current track from one playable second onward; before that it
 navigates to the previous occurrence. TRIM defines the playable start. Restart
@@ -47,13 +50,14 @@ according to the mode. Errors halt; they never trigger automatic retries/skips.
 
 - `crates/resolibre-core/src/queue.rs`: policy facade, shared actions and edits.
 - `crates/resolibre-core/src/queue/order.rs`: bounded pending/history and modes.
-- `crates/resolibre-audio/src/session/`: seed, commands, EOF and snapshots.
+- `crates/resolibre-audio/src/session/` handles commands, EOF and snapshots.
+  `library_order.rs` updates sorted indices on edits and late tags.
 - `apps/desktop/src/presentation.rs`, `ui/player.slint`: bindings and mode controls.
 
 ## Tests
 
-Seeded core tests cover permutations, repeat, history/branching, edits, empty/single
-queues and 5000-cycle history bounds. Native session tests verify normal EOF loops,
+Core tests cover invalid ranks, repeat, shuffle history, edits and bounds.
+Session tests verify live sorting, playlist isolation, EOF loops,
 Shuffle exhaustion, paused history, unchanged mode-toggle generation/time, Stop/
 replay and failure stability. Back tests cover the exact threshold, invalid timing,
 restart/history, rapid presses, first track, pause and TRIM-relative timing. UI tests verify callbacks/state;

@@ -5,6 +5,14 @@ import { ReadoutSurface } from "instruments.slint";
 import { QueueView, TrackRow, AnalysisRow } from "queue-view.slint";
 export { TrackRow, AnalysisRow }
 
+export enum LibraryOrder { queue, artist-ascending, artist-descending, title-ascending, title-descending }
+
+component SortChoice inherits ActionButton {
+    compact: true; quiet: true; show-icon: false;
+    label: self.caption;
+    accessible-description: root.active ? @tr("Current order") : "";
+}
+
 // One queue view for both window hosts; callbacks carry stable occurrence IDs.
 export component PlaylistPanel inherits Rectangle {
     // WindowSurface paints the entire footer, including the space below the buttons.
@@ -15,6 +23,7 @@ export component PlaylistPanel inherits Rectangle {
     out property <bool> analysis-busy: root.analysis-pending > 0;
     in property <string> analysis-summary;
     pure callback analysis-state([AnalysisRow], string) -> int;
+    callback add-to-playlist();
     callback analyze-track(string);
     callback view-track-analysis(string);
     callback analyze-all();
@@ -23,9 +32,30 @@ export component PlaylistPanel inherits Rectangle {
     in property <string> total-duration;
     in-out property <string> search-query;
     in-out property <bool> search-open;
+    in property <bool> allow-sort;
+    in property <bool> filter-active;
+    in property <bool> filter-open;
+    callback open-filter();
+    out property <length> filter-center: filter-button.x + filter-button.width / 2;
+    // Restore row navigation after dismissing the filter editor.
+    public function focus-rows() { queue.focus(); }
+    in-out property <LibraryOrder> sort-order;
+    callback order-chosen(LibraryOrder);
+    out property <bool> sort-open;
+    changed allow-sort => { if !root.allow-sort { root.cancel(); } }
+    // Return keyboard navigation to the rows after a choice or dismissal.
+    function choose-order(order: LibraryOrder) {
+        if root.allow-sort && order != root.sort-order {
+            root.sort-order = order;
+            root.order-chosen(order);
+            root.scroll = 0px;
+        }
+        root.sort-open = false;
+        queue.focus();
+    }
     out property <bool> text-editing: search-editor.text-editing;
     // Open and focus the same editor from its button or an application shortcut.
-    public function open-search() { root.search-open = true; search-editor.focus-input(); }
+    public function open-search() { root.cancel(); root.search-open = true; search-editor.focus-input(); }
     pure callback limit-query(string) -> string;
     // Closing search restores the full list without dispatching a playback command.
     function close-search() { root.search-query = ""; root.search-open = false; queue.focus(); }
@@ -33,6 +63,7 @@ export component PlaylistPanel inherits Rectangle {
     in property <int> other-current: -1;
     in property <bool> external;
     in property <bool> picking;
+    in property <bool> service-active;
     in property <bool> closing;
     in property <bool> playing;
     in property <bool> motion-enabled: true;
@@ -49,12 +80,14 @@ export component PlaylistPanel inherits Rectangle {
     callback move-track(string, bool);
     callback reorder-track(string, string, bool);
     // Forward explicit reveal/cancel to the single gesture owner.
-    public function reveal-current() { queue.reveal-current(); }
+    public function reveal-current() { root.sort-open = false; queue.reveal-current(); }
     // Discard pending row gestures when the host hides or loses focus.
-    public function cancel() { queue.cancel(); }
+    public function cancel() { root.sort-open = false; queue.cancel(); }
 
     out property <length> queue-height: readout.height;
-    private property <bool> narrow: root.width < 340px;
+    private property <bool> narrow: root.width < (root.allow-sort ? 386px : 340px);
+    private property <bool> compact-search: root.width < (root.allow-sort ? 432px : 410px);
+    private property <bool> compact-tools: root.width < 506px;
 
     VerticalLayout {
         readout := Rectangle {
@@ -69,6 +102,8 @@ export component PlaylistPanel inherits Rectangle {
                 locate-track(id) => { root.locate-track(id) }
                 analysis-states: root.analysis-states;
                 analysis-state(states, id) => { root.analysis-state(states, id) }
+                reorder-enabled: !root.allow-sort || root.sort-order == LibraryOrder.queue;
+                external: root.external; add-to-playlist => { root.add-to-playlist(); }
                 analyze(id) => { root.analyze-track(id); }
                 view-analysis(id) => { root.view-track-analysis(id); }
                 tracks: root.tracks; current: root.current; other-current: root.other-current; playing: root.playing;
@@ -106,27 +141,55 @@ export component PlaylistPanel inherits Rectangle {
             open-button := ActionButton {
                 x: 0px; y: Theme.compact-gap; height: Theme.compact-control;
                 width: root.narrow ? 30px : 66px; compact: true;
-                label: @tr("Open files");
-                caption: root.narrow ? "" : @tr("Open");
+                label: root.service-active ? @tr("Browse Jellyfin") : @tr("Open files");
+                caption: root.narrow ? "" : root.service-active ? "Jellyfin" : @tr("Open");
+                show-icon: root.narrow || !root.service-active;
                 icon: @image-url("../assets/folder-open.svg");
-                enabled: !root.external && !root.picking && !root.closing;
+                enabled: !root.external && (!root.picking || root.service-active) && !root.closing;
                 clicked => { root.open-files(); }
             }
             search-button := ActionButton {
                 x: open-button.width + 5px; y: open-button.y; height: open-button.height;
-                width: root.width < 410px ? 30px : 76px; compact: true;
-                label: @tr("Toggle library search"); caption: root.width < 410px ? "" : @tr("Search");
+                width: root.compact-search ? 30px : 76px; compact: true;
+                label: @tr("Toggle library search"); caption: root.compact-search ? "" : @tr("Search");
                 icon: @image-url("../assets/search.svg"); active: root.search-open;
                 enabled: !root.closing;
                 clicked => {
                     if root.search-open { root.close-search(); } else { root.open-search(); }
                 }
             }
-            analysis-button := ActionButton {
+            sort-button := ActionButton {
                 x: search-button.x + search-button.width + 5px; y: open-button.y; height: open-button.height;
-                width: 98px; compact: true;
-                caption: root.external ? @tr("On device") : root.analysis-busy ? @tr("Cancel · {}", root.analysis-pending) : root.selected-ids.length > 1 ? @tr("Analyze ({})", root.selected-ids.length) : @tr("Analyze all");
-                show-icon: root.analysis-pending < 100;
+                width: root.compact-tools ? 30px : 61px; compact: true;
+                icon: @image-url("../assets/arrow-down-wide-narrow.svg");
+                visible: root.allow-sort; enabled: root.allow-sort && !root.closing;
+                caption: root.compact-tools ? "" : @tr("Sort"); label: @tr("Sort library");
+                active: root.sort-open || root.sort-order != LibraryOrder.queue;
+                clicked => { queue.cancel(); root.sort-open = true; }
+            }
+            filter-button := ActionButton {
+                x: sort-button.x + sort-button.width + 5px; y: open-button.y; height: open-button.height;
+                width: root.compact-tools ? 30px : 67px; compact: true;
+                icon: @image-url("../assets/filter.svg");
+                visible: root.allow-sort; enabled: root.allow-sort && !root.closing;
+                caption: root.compact-tools ? "" : @tr("Filter"); label: @tr("Filter library");
+                active: root.filter-open || root.filter-active;
+                clicked => { root.cancel(); root.open-filter(); }
+            }
+            analysis-button := ActionButton {
+                x: root.allow-sort ? filter-button.x + filter-button.width + 5px : sort-button.x;
+                y: open-button.y; height: open-button.height;
+                // Give duration and analysis status room at minimum window width.
+                width: min(98px, parent.width - self.x - 110px); compact: true;
+                private property <int> count: root.analysis-busy ? root.analysis-pending : root.selected-ids.length;
+                private property <bool> count-only: self.width < 98px && (root.analysis-busy || self.count > 1);
+                content-padding: self.count-only ? 3px : 6px;
+                private property <bool> icon-only: self.width < 78px && !self.count-only;
+                caption: self.icon-only ? "" : root.external ? @tr("On device")
+                    : self.count-only ? "" + self.count
+                    : root.analysis-busy ? @tr("Cancel · {}", root.analysis-pending)
+                    : root.selected-ids.length > 1 ? @tr("Analyze ({})", root.selected-ids.length) : @tr("Analyze all");
+                show-icon: self.icon-only || (self.count-only && (self.count < 100 || self.width >= 74px)) || (self.width >= 98px && root.analysis-pending < 100);
                 label: root.analysis-busy ? @tr("Cancel library analysis") : root.selected-ids.length > 1 ? @tr("Analyze selected") : @tr("Analyze all library tracks");
                 accessible-description: root.analysis-busy ? @tr("{} pending", root.analysis-pending) : "";
                 icon: root.analysis-busy ? @image-url("../assets/x.svg") : @image-url("../assets/analysis.svg");
@@ -137,8 +200,8 @@ export component PlaylistPanel inherits Rectangle {
                 x: analysis-button.x + analysis-button.width + 5px; y: open-button.y;
                 width: max(0px, parent.width - self.x); height: open-button.height;
                 Text {
-                    text: (root.search-query == "" ? root.total-tracks : root.tracks.length + " / " + root.total-tracks)
-                        + (root.search-query == "" ? @tr(" tracks") : "") + " · " + root.total-duration;
+                    text: (root.search-query == "" && !root.filter-active ? root.total-tracks : root.tracks.length + " / " + root.total-tracks)
+                        + (root.search-query == "" && !root.filter-active && self.width >= 115px ? @tr(" tracks") : "") + " · " + root.total-duration;
                     color: Theme.muted; font-size: 11px; vertical-alignment: center;
                     horizontal-alignment: right; overflow: elide;
                 }
@@ -146,6 +209,50 @@ export component PlaylistPanel inherits Rectangle {
                     text: root.analysis-summary; color: Theme.muted; font-size: 11px;
                     vertical-alignment: center; horizontal-alignment: right; overflow: elide;
                     accessible-live-region: polite;
+                }
+            }
+        }
+    }
+
+    if root.sort-open && root.allow-sort: FocusScope {
+        init => { artist-az.focus(); }
+        key-pressed(event) => {
+            if event.text == Key.Escape { root.choose-order(root.sort-order); return accept; }
+            return reject;
+        }
+        TouchArea { clicked => { root.choose-order(root.sort-order); } }
+        Rectangle {
+            width: 206px; height: 3 * Theme.compact-control + 4 * Theme.compact-gap;
+            x: clamp(sort-button.x + (sort-button.width - self.width) / 2, 0px, root.width - self.width);
+            y: root.height - Theme.compact-control - Theme.compact-gap - self.height;
+            background: Theme.inset; border-color: Theme.edge; border-width: 1px; border-radius: 6px;
+            VerticalLayout {
+                padding: Theme.compact-gap; spacing: Theme.compact-gap;
+                HorizontalLayout {
+                    spacing: Theme.compact-gap;
+                    artist-az := SortChoice {
+                        caption: @tr("Artist A–Z"); active: root.sort-order == LibraryOrder.artist-ascending;
+                        clicked => { root.choose-order(LibraryOrder.artist-ascending); }
+                    }
+                    SortChoice {
+                        caption: @tr("Artist Z–A"); active: root.sort-order == LibraryOrder.artist-descending;
+                        clicked => { root.choose-order(LibraryOrder.artist-descending); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.compact-gap;
+                    SortChoice {
+                        caption: @tr("Title A–Z"); active: root.sort-order == LibraryOrder.title-ascending;
+                        clicked => { root.choose-order(LibraryOrder.title-ascending); }
+                    }
+                    SortChoice {
+                        caption: @tr("Title Z–A"); active: root.sort-order == LibraryOrder.title-descending;
+                        clicked => { root.choose-order(LibraryOrder.title-descending); }
+                    }
+                }
+                SortChoice {
+                    caption: @tr("Queue order"); active: root.sort-order == LibraryOrder.queue;
+                    clicked => { root.choose-order(LibraryOrder.queue); }
                 }
             }
         }

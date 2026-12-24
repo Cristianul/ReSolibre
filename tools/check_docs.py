@@ -35,6 +35,9 @@ VERIFICATION = (TARGET + "security-and-privacy.md", TEST_PLAN)
 # These are complete task-specific contexts, not arbitrary chunks sized to pass.
 # Add required feature leaves/guidance here whenever routing or behavior changes.
 READING_FLOWS = {
+    "mobile-jellyfin": CORE_CONTEXT + VERIFICATION + (
+        "apps/mobile/AGENTS.md", ARCH + "features/mobile.md", ARCH + "features/jellyfin.md",
+    ),
     "mobile-system-media": CORE_CONTEXT + VERIFICATION + (
         "apps/mobile/AGENTS.md", ARCH + "features/mobile.md", ARCH + "features/mobile-system-media.md",
     ),
@@ -145,6 +148,9 @@ READING_FLOWS = {
         ARCH + "features/detachable-playlist.md", TARGET + "interface-and-themes.md",
         "docs/testing/detachable-playlist-validation.md",
     ),
+    "named-playlists": CORE_CONTEXT + DESKTOP_CONTEXT + VERIFICATION + (
+        ARCH + "features/named-playlists.md",
+    ),
     "playlist-interactions": CORE_CONTEXT + DESKTOP_CONTEXT + VERIFICATION + (
         ARCH + "features/playlist-interactions.md",
     ),
@@ -183,6 +189,10 @@ READING_FLOWS = {
     "local-desktop-player-plan": CORE_CONTEXT + DESKTOP_CONTEXT + VERIFICATION + (
         "docs/plans/local-desktop-player-plan.md",
         "docs/design/compact-player.md",
+    ),
+    "jellyfin": CORE_CONTEXT + DESKTOP_CONTEXT + VERIFICATION + (
+        ARCH + "features/jellyfin.md",
+        ARCH + "features/network-playback.md",
     ),
     "network-playback": CORE_CONTEXT + DESKTOP_CONTEXT + VERIFICATION + (
         ARCH + "features/network-playback.md",

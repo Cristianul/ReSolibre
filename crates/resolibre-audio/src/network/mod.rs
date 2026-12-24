@@ -3,9 +3,11 @@
 
 mod analysis;
 mod browse;
+mod buffer;
+pub(crate) use buffer::PlaybackBuffer;
 mod stream;
 pub(crate) use browse::valid_reference;
-pub use browse::{Directory, Listing, NetworkImport, is_remote};
+pub use browse::{Directory, Listing, NetworkImport, catalog, is_remote, is_server_root};
 #[cfg(windows)]
 mod windows;
 
@@ -22,12 +24,20 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const READER: &str = concat!(include_str!("sftp.py"), "\n", include_str!("reader.py"));
+const READER: &str = concat!(
+    include_str!("jellyfin.py"),
+    "\n",
+    include_str!("sftp.py"),
+    "\n",
+    include_str!("reader.py")
+);
 const CHUNK: u64 = 65536;
 const DEADLINE: Duration = Duration::from_secs(6);
 
 /// An explicit one-shot selection. Intentionally neither Debug nor serializable.
 pub struct NetworkTrack {
+    pub(crate) label_key: [u8; 32],
+    pub(crate) preview: Option<std::sync::Arc<catalog::Preview>>,
     request: Vec<u8>,
     has_open_facts: bool,
     smb: bool,
@@ -51,7 +61,18 @@ impl NetworkTrack {
         password: &str,
         mode: &str,
     ) -> Result<Self, &'static str> {
-        let invalid = "Enter a full SMB, SMB3, SFTP, FTP or FTPS address";
+        Self::with_session(address, user, password, mode, None)
+    }
+
+    /// Only a live directory can supply a Jellyfin session, never a pasted password.
+    fn with_session(
+        address: &str,
+        user: &str,
+        password: &str,
+        mode: &str,
+        session: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        let invalid = "Enter a full SMB, SMB3, SFTP, FTP, FTPS or Jellyfin address";
         if address.len() > 4096
             || user.len() > 256
             || password.len() > 1024
@@ -67,7 +88,7 @@ impl NetworkTrack {
             "smb" | "smb3" => 445,
             "ftp" | "ftps" => 21,
             "sftp" => 22,
-            _ => return Err(invalid),
+            _ => jellyfin_default_port(scheme).ok_or(invalid)?,
         };
         let (authority, path) = location.split_once('/').ok_or(invalid)?;
         let (host, port) = match authority.split_once(':') {
@@ -96,6 +117,15 @@ impl NetworkTrack {
         {
             return Err("Select a media file with a literal path and no URL escapes");
         }
+        if matches!(scheme, "jellyfin" | "jellyfin+http") {
+            if user.is_empty() && mode != "restore" {
+                return Err("Jellyfin requires an account and password");
+            }
+            if file && !path.contains('/') {
+                return Err("Choose a Jellyfin music library first");
+            }
+            validate_jellyfin_path(path, file)?;
+        }
         if scheme == "ftp" && (!user.is_empty() || !password.is_empty()) {
             return Err("Use ftps:// for password login. FTP is anonymous only");
         }
@@ -111,6 +141,8 @@ impl NetworkTrack {
         }
         if mode == "restore" {
             return Ok(Self {
+                preview: None,
+                label_key: [0; 32],
                 request: Vec::new(),
                 has_open_facts: false,
                 smb,
@@ -124,7 +156,16 @@ impl NetworkTrack {
             crate::session::MAX_SCAN_ENTRIES,
             crate::session::MAX_SCAN_BYTES,
         );
-        let request = if scheme == "sftp" {
+        let request = if matches!(scheme, "jellyfin" | "jellyfin+http") {
+            let secret = if session.is_some() { "" } else { password };
+            if listing {
+                serde_json::to_vec(&(
+                    scheme, host, port, path, user, secret, session, limits, mode,
+                ))
+            } else {
+                serde_json::to_vec(&(scheme, host, port, path, user, secret, session, mode))
+            }
+        } else if scheme == "sftp" {
             // The helper has no HOME. Pass the fixed trust file only over its private channel.
             let hosts = std::env::home_dir().map(|home| home.join(".ssh/known_hosts"));
             #[cfg(test)]
@@ -146,11 +187,60 @@ impl NetworkTrack {
         let mut bytes = request.map_err(|_| invalid)?;
         bytes.push(b'\n');
         Ok(Self {
+            preview: None,
+            label_key: resolibre_storage::metadata::network_reference(address, user),
             request: bytes,
-            has_open_facts: smb || scheme == "sftp",
+            has_open_facts: smb || scheme == "sftp" || is_jellyfin(address),
             smb,
         })
     }
+}
+
+/// Keep service IDs separate from display text, including for offline restores.
+fn validate_jellyfin_path(path: &str, file: bool) -> Result<(), &'static str> {
+    let invalid = "Choose a Jellyfin server and browse its music libraries";
+    if path.is_empty() {
+        return Ok(());
+    }
+
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let stem = if file && parts.peek().is_none() {
+            part.rsplit_once('.').ok_or(invalid)?.0
+        } else {
+            part
+        };
+        let (label, suffix) = stem.rsplit_once(" [").ok_or(invalid)?;
+        let id = suffix.strip_suffix(']').ok_or(invalid)?;
+        if label.is_empty() || id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(invalid);
+        }
+    }
+    Ok(())
+}
+
+/// Share service defaults between the connection and the picker's port hint.
+pub fn jellyfin_default_port(scheme: &str) -> Option<u16> {
+    match scheme {
+        "jellyfin" => Some(443),
+        "jellyfin+http" => Some(80),
+        _ => None,
+    }
+}
+
+/// Identify service references without treating ordinary HTTP URLs as music.
+pub fn is_jellyfin(address: &str) -> bool {
+    address.starts_with("jellyfin://") || address.starts_with("jellyfin+http://")
+}
+
+/// Hide service IDs in picker rows and queue titles while preserving the original reference.
+pub fn entry_label<'a>(address: &str, name: &'a str) -> &'a str {
+    if is_jellyfin(address)
+        && let Some((label, _)) = name.rsplit_once(" [")
+    {
+        return label;
+    }
+    name
 }
 
 /// Reject userinfo, UNC syntax, alternative transports and invalid DNS components.
@@ -180,6 +270,7 @@ pub(crate) struct Source {
     probe_budget: Option<AtomicU64>,
     has_open_facts: bool,
     smb: bool,
+    buffer: std::sync::OnceLock<std::sync::Arc<PlaybackBuffer>>,
     playback_key: std::sync::OnceLock<[u8; 32]>,
 }
 
@@ -205,6 +296,7 @@ impl Source {
             probe_budget: None,
             has_open_facts: track.has_open_facts,
             smb: track.smb,
+            buffer: Default::default(),
             playback_key: Default::default(),
         });
         #[cfg(unix)]
@@ -226,6 +318,9 @@ impl Source {
         socket.set_write_timeout(Some(Duration::from_millis(250)))?;
         let mut command = Command::new("/usr/bin/python3");
         command.env_clear();
+        // glibc can map its entire locale archive before the reader applies RLIMIT_AS.
+        // Use the built-in C locale and explicitly keep Python's Unicode I/O in UTF-8.
+        command.env("LC_ALL", "C");
         if let Some(paths) = std::env::var_os("LD_LIBRARY_PATH") {
             command.env("LD_LIBRARY_PATH", paths);
         }
@@ -235,7 +330,7 @@ impl Source {
             command.env("SSL_CERT_FILE", cert);
         }
         let child = command
-            .args(["-I", "-S", "-c", READER])
+            .args(["-I", "-S", "-X", "utf8", "-c", READER])
             .stdin(OwnedFd::from(peer.try_clone()?))
             .stdout(OwnedFd::from(peer))
             .stderr(Stdio::null())
@@ -293,7 +388,18 @@ impl Source {
         if let Some(key) = self.prepare_index(&self.cancelled, true)? {
             let _ = self.playback_key.set(key);
         }
+        if self.probe_budget.is_none()
+            && let Some(buffer) =
+                PlaybackBuffer::new(self.size.load(Ordering::Acquire), self.edge_key())
+        {
+            let _ = self.buffer.set(std::sync::Arc::new(buffer));
+        }
         Ok(())
+    }
+
+    /// Share only this open stream's immutable blocks with its current analysis job.
+    pub(crate) fn playback_buffer(&self) -> Option<std::sync::Arc<PlaybackBuffer>> {
+        self.buffer.get().cloned()
     }
 
     /// Shares the retained stream's source and account stamp without moving its cursor.
@@ -347,7 +453,11 @@ impl Source {
         } else {
             DEADLINE
         };
-        self.read_chunk(output, &self.cancelled, Instant::now() + budget)
+        let end = Instant::now() + budget;
+        if let Some(buffer) = self.buffer.get() {
+            return buffer.read(self, output, end);
+        }
+        self.read_chunk(output, &self.cancelled, end)
     }
 
     /// Bound both the response and the total transfer, even on a short or delayed reply.

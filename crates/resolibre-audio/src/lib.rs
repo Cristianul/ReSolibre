@@ -292,11 +292,8 @@ impl LocalPlayer {
 
         // Construct the owner before fallible configuration so Drop always cleans up.
         player.configure(output)?;
-        // A network input without transport settings is only a bounded, silent tag probe.
-        if settings.is_none() && matches!(player.input, Input::Network(_)) {
-            player.set_option(c"pause", c"yes")?;
-            player.set_option(c"demuxer-max-bytes", c"256KiB")?;
-            player.set_option(c"demuxer-readahead-secs", c"0")?;
+        if matches!(player.input, Input::Network(_)) {
+            player.configure_network_cache(settings.is_some())?;
         }
         if let Some(descriptor) = analysis_pipe {
             player.configure_analysis_pipe(descriptor)?;
@@ -332,6 +329,23 @@ impl LocalPlayer {
             Input::Local(_) => player.load_retained_input()?,
         }
         Ok(player)
+    }
+
+    /// Keep a seekable packet window on the demux thread, without delaying startup
+    /// for a full buffer. Header-only probes must never prefetch the recording.
+    fn configure_network_cache(&mut self, playback: bool) -> Result<(), PlaybackError> {
+        if !playback {
+            self.set_option(c"pause", c"yes")?;
+            self.set_option(c"demuxer-max-bytes", c"256KiB")?;
+            return self.set_option(c"demuxer-readahead-secs", c"0");
+        }
+
+        self.set_option(c"cache", c"yes")?;
+        self.set_option(c"cache-pause", c"no")?;
+        self.set_option(c"cache-secs", c"900")?;
+        self.set_option(c"demuxer-seekable-cache", c"yes")?;
+        self.set_option(c"demuxer-max-bytes", c"48MiB")?;
+        self.set_option(c"demuxer-max-back-bytes", c"16MiB")
     }
 
     /// Applies a closed configuration; unsupported safety options fail startup.

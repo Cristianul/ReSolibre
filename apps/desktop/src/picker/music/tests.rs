@@ -417,3 +417,231 @@ fn restored_playback_login_is_scoped() {
     assert_eq!(fallback.address, "smb://other/music/");
     assert!(!fallback.saved && fallback.account.is_empty());
 }
+
+/// Network stays above Jellyfin at minimum size and each shortcut uses its own login.
+#[test]
+fn jellyfin_and_network_shortcuts_are_independent() {
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    let root = tempfile::tempdir().unwrap();
+    let (window, dialog) = picker(root.path());
+    let profile = root.path().join("settings");
+    dialog.borrow_mut().profile = Some(profile.clone());
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(508., 268.));
+    let network = ElementHandle::find_by_accessible_label(&window, "Network")
+        .next()
+        .unwrap();
+    let service = ElementHandle::find_by_accessible_label(&window, "Jellyfin")
+        .next()
+        .unwrap();
+    assert_eq!(network.absolute_position().x, service.absolute_position().x);
+    assert_eq!(network.size(), service.size());
+    assert!(network.size().height > 0.);
+    assert!(network.absolute_position().y + network.size().height < service.absolute_position().y);
+    assert!(service.absolute_position().y + service.size().height <= 268.);
+
+    for (address, shortcut, other, fallback) in [
+        ("smb://nas/music/", "Network", "Jellyfin", "jellyfin://"),
+        ("jellyfin+http://nas:80/", "Jellyfin", "Network", "smb://"),
+    ] {
+        let login = Login {
+            address: address.into(),
+            account: "listener".into(),
+            password: "fixture".into(),
+            saved: false,
+            remember: false,
+        };
+        login.commit(&profile, address).unwrap();
+        click(&window, shortcut);
+        settle(&window, &dialog);
+        assert_eq!(window.get_path(), address);
+        assert_eq!(window.get_account(), "listener");
+        assert!(window.get_recent());
+        window.set_password("draft".into());
+        click(&window, other);
+        settle(&window, &dialog);
+        assert_eq!(window.get_path(), fallback);
+        assert!(window.get_account().is_empty() && window.get_password().is_empty());
+        assert!(!window.get_recent() && !window.get_saved());
+        assert_eq!(window.get_jellyfin(), other == "Jellyfin");
+        // The text child of each button has the same accessible label as its parent.
+        let buttons = |label| {
+            ElementHandle::find_by_accessible_label(&window, label)
+                .filter(|item| item.accessible_role() == Some(AccessibleRole::Button))
+                .count()
+        };
+        for protocol in ["SMB", "SFTP", "SMB3", "FTP", "FTPS"] {
+            assert_eq!(buttons(protocol), usize::from(other == "Network"));
+        }
+        assert_eq!(buttons("Jellyfin"), 1);
+    }
+    click(&window, "Jellyfin");
+    settle(&window, &dialog);
+    click(&window, "Forget location");
+    settle(&window, &dialog);
+    assert_eq!(window.get_path(), "jellyfin://");
+    assert!(Recent::load(&profile).unwrap().is_none());
+}
+
+/// HTTP requires an explicit switch and duplicate labels keep distinct playable references.
+#[test]
+fn jellyfin_transport_and_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let (window, dialog) = picker(root.path());
+    click(&window, "Jellyfin");
+    assert_eq!(window.get_prefix(), "jellyfin://");
+    window.set_account("listener".into());
+    window.set_password("fixture".into());
+    click(&window, "HTTP");
+    assert_eq!(window.get_prefix(), "jellyfin+http://");
+    assert!(window.get_account().is_empty() && window.get_password().is_empty());
+    window.set_account("listener".into());
+    window.set_password("fixture".into());
+    let Ok(Request::Connect(login)) = dialog.borrow().browse(&window, "nas:8096") else {
+        panic!("expected an explicit HTTP login");
+    };
+    assert_eq!(login.address, "jellyfin+http://nas:8096");
+    let Ok(Request::Connect(pasted)) = dialog.borrow().browse(&window, "http://nas:8096/") else {
+        panic!("expected a pasted HTTP origin");
+    };
+    assert_eq!(pasted.address, login.address);
+    assert_eq!(
+        jellyfin_origin("jellyfin://", "https://nas/").unwrap(),
+        "jellyfin://nas"
+    );
+    assert!(jellyfin_origin("jellyfin://", "http://nas/").is_err());
+    assert!(jellyfin_origin("jellyfin://", "https://nas/redirect").is_err());
+    click(&window, "HTTPS");
+    assert!(window.get_password().is_empty());
+
+    let address = "jellyfin://nas/Music [11111111111111111111111111111111]/";
+    let folder = Folder::parse(address, "listener", "fixture").unwrap();
+    let entries = vec![
+        (
+            "Muzică [22222222222222222222222222222222].wav".into(),
+            false,
+        ),
+        (
+            "Muzică [33333333333333333333333333333333].wav".into(),
+            false,
+        ),
+    ];
+    show_listing(&window, &folder, &entries);
+    dialog.borrow_mut().listing = Some(folder);
+    dialog.borrow_mut().entries = entries.clone();
+    window.invoke_filter_rows("muzică".into());
+    assert_eq!(window.get_rows().row_count(), 2);
+    assert_eq!(window.get_rows().row_data(1).unwrap().label, "Muzică");
+    window.invoke_select(1, false, false);
+    let Ok(Request::Files(_, names)) = dialog.borrow().open(&window, false, false) else {
+        panic!("expected a track selection");
+    };
+    assert_eq!(names, [entries[1].0.clone()]);
+}
+
+/// A port edit replaces the old destination, invalidates credentials and preserves the host.
+#[test]
+fn jellyfin_custom_port() {
+    use i_slint_backend_testing::ElementHandle;
+    let root = tempfile::tempdir().unwrap();
+    let (window, dialog) = picker(root.path());
+    click(&window, "Jellyfin");
+    click(&window, "HTTP");
+    let address = ElementHandle::find_by_accessible_label(&window, "Folder path")
+        .next()
+        .unwrap();
+    address.set_accessible_value("http://nas:8096/");
+    window.set_account("listener".into());
+    window.set_saved(true);
+    window.set_password("fixture".into());
+    let port = ElementHandle::find_by_accessible_label(&window, "Jellyfin port")
+        .next()
+        .unwrap();
+    port.set_accessible_value("80");
+    assert!(!window.get_saved() && window.get_password().is_empty());
+    assert_eq!(window.get_path(), "http://nas/");
+    window.set_password("fixture".into());
+    let Ok(Request::Connect(login)) = dialog.borrow().open(&window, false, false) else {
+        panic!("expected an HTTP login on port 80");
+    };
+    assert_eq!(login.address, "jellyfin+http://nas:80");
+
+    for invalid in ["0", "65536", "80/other", "80@other", "-1"] {
+        port.set_accessible_value(invalid);
+        window.set_password("fixture".into());
+        assert!(dialog.borrow().open(&window, false, false).is_err());
+    }
+    address.set_accessible_value("nas:8088");
+    assert!(window.get_port().is_empty());
+    assert_eq!(port_hint("jellyfin+http://", "nas:8088"), "8088");
+    assert_eq!(port_hint("jellyfin+http://", "nas"), "80");
+    assert_eq!(port_hint("jellyfin+http://", "http://nas"), "80");
+    assert_eq!(port_hint("jellyfin://", "nas"), "443");
+    assert_eq!(
+        with_jellyfin_port("jellyfin://nas/Music/".into(), "8443").unwrap(),
+        "jellyfin://nas:8443/Music/"
+    );
+    assert!(with_jellyfin_port("jellyfin://user:pass@nas".into(), "443").is_err());
+}
+
+/// Bare names, picker prefixes and web origins must produce the same explicit port.
+#[test]
+fn jellyfin_blank_port_uses_web_defaults() {
+    let root = tempfile::tempdir().unwrap();
+    let (window, dialog) = picker(root.path());
+    click(&window, "Jellyfin");
+    for (transport, prefix, port) in [("HTTPS", "jellyfin", 443), ("HTTP", "jellyfin+http", 80)] {
+        click(&window, transport);
+        window.set_account("listener".into());
+        window.set_password("fixture".into());
+        assert!(window.get_port().is_empty());
+        for address in [
+            "nas".to_owned(),
+            format!("{prefix}://nas"),
+            format!("{}://nas/", transport.to_lowercase()),
+        ] {
+            let Ok(Request::Connect(login)) = dialog.borrow().browse(&window, &address) else {
+                panic!("expected a validated server");
+            };
+            assert_eq!(login.address, format!("{prefix}://nas:{port}"));
+        }
+    }
+}
+
+/// A password saved before web defaults must never follow a change of destination.
+#[test]
+fn jellyfin_legacy_login_requires_confirmation_on_original_port() {
+    let root = tempfile::tempdir().unwrap();
+    crate::profile_storage::write(
+        root.path(),
+        history::FILE,
+        br#"["jellyfin://nas/","listener",true]"#,
+    )
+    .unwrap();
+    let login = Recent::load_for_picker(root.path()).unwrap().unwrap();
+    assert_eq!(login.address, "jellyfin://nas:8920/");
+    assert!(!login.saved);
+    assert!(Recent::load(root.path()).unwrap().unwrap().saved);
+    assert_eq!(
+        history::legacy_jellyfin_address("jellyfin+http://nas/Music/").as_deref(),
+        Some("jellyfin+http://nas:8096/Music/")
+    );
+    assert!(history::legacy_jellyfin_address("jellyfin://nas:443/").is_none());
+}
+
+/// Service login shows an origin and never silently promotes an old folder credential.
+#[test]
+fn jellyfin_login_hides_saved_item_ids() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = "jellyfin://nas:443/Music [11111111111111111111111111111111]/";
+    let bytes = serde_json::to_vec(&(folder, "listener", true)).unwrap();
+    crate::profile_storage::write(root.path(), history::FILE, &bytes).unwrap();
+    let login = Recent::load_for_picker(root.path()).unwrap().unwrap();
+    assert_eq!(login.address, "jellyfin://nas:443/");
+    assert!(!login.saved);
+    assert!(login.covers(Path::new(folder)));
+    assert!(!login.covers(Path::new("jellyfin://nas:8443/song.wav")));
+    let fallback = Recent::for_track(None, Path::new(&format!("{folder}song.wav"))).unwrap();
+    assert_eq!(fallback.address, login.address);
+}

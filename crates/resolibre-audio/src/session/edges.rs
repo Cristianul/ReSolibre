@@ -38,20 +38,15 @@ impl EdgeRuntime {
         &mut self,
         player: &mut LocalPlayer,
         snapshot: &mut Snapshot,
-        measured: Option<Option<crate::track_analysis::NetworkEdges>>,
+        measured: Option<&Option<crate::track_analysis::NetworkEdges>>,
     ) -> Result<(), PlaybackError> {
         if snapshot.edges.needs_analysis() && self.analysis.is_none() {
-            if let Some(result) = measured {
-                let key = match &player.input {
-                    crate::Input::Network(source) => source.edge_key(),
-                    _ => None,
-                };
-                self.analysis = result
-                    .filter(|bounds| {
-                        Some(bounds.key) == key
-                            && player.audio_stream_index().ok() == Some(bounds.stream)
-                    })
-                    .map(|bounds| bounds.analysis);
+            if let Some(Some(bounds)) = measured
+                && let crate::Input::Network(source) = &player.input
+                && bounds.matches(source)
+                && player.audio_stream_index().ok() == Some(bounds.stream)
+            {
+                self.analysis = Some(bounds.analysis);
             }
             if self.analysis.is_none() {
                 snapshot.edge_status = if !matches!(
@@ -151,8 +146,14 @@ impl EdgeRuntime {
 
     /// Uses the current stream and retained descriptor; no display label/path is a cache key.
     fn start(&mut self, player: &mut LocalPlayer) -> Result<(), ()> {
-        let file = player.analysis_input().map_err(|_| ())?;
         let stream = player.audio_stream_index().map_err(|_| ())?;
+        if let crate::Input::Network(source) = &player.input {
+            let buffer = source.playback_buffer().ok_or(())?;
+            self.job = Some(AnalysisJob::start_preview(buffer, stream).map_err(|_| ())?);
+            return Ok(());
+        }
+
+        let file = player.analysis_input().map_err(|_| ())?;
         let key = SourceKey::read(&file, stream).map_err(|_| ())?;
         self.key = Some(key);
         if let Some(index) = self.cache.iter().position(|(cached, _)| *cached == key) {

@@ -67,19 +67,19 @@ impl Source {
 }
 
 #[cfg(unix)]
-use crate::platform::independent_file as scratch_reader;
+pub(super) use crate::platform::independent_file as scratch_reader;
 #[cfg(windows)]
-use crate::platform::windows::scratch_reader;
+pub(super) use crate::platform::windows::scratch_reader;
 
 /// A nameless temporary file is reclaimed on all return paths and process exit.
 #[cfg(unix)]
-fn scratch_file() -> io::Result<File> {
+pub(super) fn scratch_file() -> io::Result<File> {
     tempfile::tempfile()
 }
 
 /// Allow independent read cursors while Windows owns deletion on last close.
 #[cfg(windows)]
-fn scratch_file() -> io::Result<File> {
+pub(super) fn scratch_file() -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_DELETE, FILE_SHARE_READ,

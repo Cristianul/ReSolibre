@@ -1,3 +1,4 @@
+import { MediaText } from "media-text.slint";
 import { Theme } from "theme.slint";
 
 // Shared overflow-only marquee: pause at each end, read the full text, then return smoothly.
@@ -33,7 +34,7 @@ export component ScrollingText inherits Rectangle {
         return root.overflow-width * progress * progress * (3 - 2 * progress);
     }
 
-    label := Text {
+    label := MediaText {
         x: -root.offset; height: root.height;
         width: root.running ? self.preferred-width : root.width;
         text: root.text; font-size: root.font-size; font-weight: root.font-weight;

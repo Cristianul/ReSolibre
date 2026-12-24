@@ -1,8 +1,10 @@
-//! Bounded Library filtering; presentation only, never edits the session queue.
+//! Filter the shared Library order without editing the playback queue.
+
+mod filters;
 
 pub(crate) mod rows;
 
-use crate::{PlaylistWindow, TrackRow};
+use crate::{AnalysisRow, LibraryFilter, LibraryOrder, PlaylistWindow, TrackRow};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 /// Connects the same filter and stable-ID lookup to every Library host.
@@ -21,6 +23,12 @@ pub fn connect(window: &PlaylistWindow) {
             .unwrap_or(0)
     });
     window.on_limit_query(limit_query);
+    window.on_validate_filter(|input| {
+        filters::Filters::parse(&input)
+            .err()
+            .unwrap_or_default()
+            .into()
+    });
     window.on_filter_tracks(filter_tracks);
     window.on_find_track(|tracks, id| {
         if let Some(rows) = tracks.as_any().downcast_ref::<rows::Tracks>()
@@ -41,24 +49,103 @@ fn limit_query(query: slint::SharedString) -> slint::SharedString {
     query.chars().take(256).collect::<String>().into()
 }
 
+/// Recognize a single Unicode letter without treating track numbers as spelled words.
+fn single_letter(word: &str) -> bool {
+    let mut letters = word.chars();
+    letters.next().is_some_and(char::is_alphabetic) && letters.next().is_none()
+}
+
+/// Treat three or more separated letters as one term, keeping ordinary multi-field queries.
+fn search_terms(query: &str) -> Vec<String> {
+    let words: Vec<_> = query.split_whitespace().collect();
+    let mut terms = Vec::new();
+    let mut start = 0;
+    while start < words.len() {
+        let word = words[start];
+        if start > 0 && start + 1 < words.len() && matches!(word, "-" | "–" | "—") {
+            start += 1;
+            continue;
+        }
+
+        let mut end = start;
+        while end < words.len() && single_letter(words[end]) {
+            end += 1;
+        }
+        if end - start >= 3 {
+            terms.push(words[start..end].concat());
+            start = end;
+        } else {
+            terms.push(word.to_owned());
+            start += 1;
+        }
+    }
+    terms
+}
+
+/// Join isolated letters within one field only. Keep normal word boundaries and tag boundaries.
+fn contains_spelling(text: &str, term: &str) -> bool {
+    let mut spelling = String::new();
+    for field in text.lines() {
+        spelling.clear();
+        for word in field.split(|c: char| c.is_whitespace() || c == '.') {
+            if word.is_empty() {
+                continue;
+            }
+            if single_letter(word) {
+                spelling.push_str(word);
+            } else {
+                if spelling.contains(term) {
+                    return true;
+                }
+                spelling.clear();
+            }
+        }
+        if spelling.contains(term) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Apply the same literal and spelled-title matching to lazy Library rows and display-only rows.
+fn matches_track(title: &str, search: &str, terms: &[String]) -> bool {
+    let mut lowercase = None;
+    terms.iter().all(|term| {
+        if search.contains(term) {
+            return true;
+        }
+        let title = lowercase.get_or_insert_with(|| title.to_lowercase());
+        title.contains(term)
+            || (term.chars().count() >= 3
+                && (contains_spelling(title, term) || contains_spelling(search, term)))
+    })
+}
+
 /// Matches every whitespace-separated term as a literal, case-insensitive substring across allowed fields.
-fn filter_tracks(tracks: ModelRc<TrackRow>, query: slint::SharedString) -> ModelRc<TrackRow> {
+fn filter_tracks(
+    tracks: ModelRc<TrackRow>,
+    query: SharedString,
+    order: LibraryOrder,
+    input: LibraryFilter,
+    states: ModelRc<AnalysisRow>,
+) -> ModelRc<TrackRow> {
     let query = limit_query(query).to_lowercase();
-    let terms: Vec<_> = query.split_whitespace().collect();
-    if terms.is_empty() {
+    let terms = search_terms(&query);
+    let active = input != LibraryFilter::default();
+    if terms.is_empty() && order == LibraryOrder::Queue && !active {
         return tracks;
     }
     if let Some(rows) = tracks.as_any().downcast_ref::<rows::Tracks>() {
-        return rows.filter(&terms);
+        let Ok(filters) = filters::Filters::parse(&input) else {
+            return ModelRc::default();
+        };
+        let marks = states.as_any().downcast_ref::<rows::Marks>();
+        return rows.filter(&terms, order, active.then_some(&filters), marks);
     }
+    // Paired devices supply display rows only and retain the remote queue order.
     let rows: Vec<_> = tracks
         .iter()
-        .filter(|track| {
-            let title = track.title.to_lowercase();
-            terms
-                .iter()
-                .all(|term| track.search_text.contains(term) || title.contains(term))
-        })
+        .filter(|track| matches_track(&track.title, &track.search_text, &terms))
         .collect();
     ModelRc::new(VecModel::from(rows))
 }

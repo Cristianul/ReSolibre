@@ -6,6 +6,7 @@ export type Track = {
   ms: number;
 };
 export type Device = {
+  service?: ServicePage;
   revision: number;
   title: string;
   playing: boolean;
@@ -59,6 +60,7 @@ export type View = Device & {
   link: Link;
 };
 export type Intent =
+  | { service: { page: number; intent: Browse } }
   | { play: boolean }
   | { next: true }
   | { previous: true }
@@ -184,3 +186,33 @@ export function libraryOffset(
   const center = (index + 0.5) * row - height / 2;
   return Math.max(0, Math.min(center, loaded * row - height));
 }
+
+export type Browse =
+  | { section: number }
+  | { library: number }
+  | { search: string }
+  | { move: number }
+  | { activate: number }
+  | "back"
+  | "add"
+  | "reload";
+
+export type ServicePage = {
+  page: number;
+  libraries: string[];
+  library: number;
+  heading: string;
+  section: number;
+  back: boolean;
+  offset: number;
+  total: number;
+  busy?: boolean;
+  failed?: boolean;
+  rows: {
+    title: string;
+    detail: string;
+    playable: boolean;
+    collection: boolean;
+    seconds: number;
+  }[];
+};

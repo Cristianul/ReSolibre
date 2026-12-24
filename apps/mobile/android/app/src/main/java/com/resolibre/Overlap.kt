@@ -6,10 +6,19 @@ import androidx.media3.exoplayer.ExoPlayer
 
 /** A single prepared decoder. It has no separate queue authority or audio focus. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal class Overlap(context: Context, val index: Int, item: MediaItem, val length: Long) {
+internal class Overlap(
+    context: Context,
+    val index: Int,
+    item: MediaItem,
+    val length: Long,
+    sources: androidx.media3.datasource.DataSource.Factory,
+) {
     val tone = Tone()
     val deck: ExoPlayer =
         ExoPlayer.Builder(context, Renderers(context, tone))
+            .setMediaSourceFactory(
+                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(sources)
+            )
             .setAudioAttributes(AudioAttributes.DEFAULT, false)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)

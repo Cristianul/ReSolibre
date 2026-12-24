@@ -74,6 +74,11 @@ impl SessionStore {
         })
     }
 
+    /// Keep exclusive ownership while a background playlist transaction runs.
+    pub fn playlist_profile(&self) -> Option<(PathBuf, Arc<profile_storage::SessionLease>)> {
+        Some((self.directory.clone(), self.lease.clone()?))
+    }
+
     /// Only a live profile lease permits a playback retry to consult that profile's login.
     pub fn network_profile(&self) -> Option<PathBuf> {
         self.profile_available().then(|| self.directory.clone())

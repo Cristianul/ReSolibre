@@ -1,6 +1,7 @@
 import { Backdrop, useCover } from "./src/Artwork";
 import { Icon } from "./src/Icon";
 import { Library } from "./src/Library";
+import { Jellyfin } from "./src/Jellyfin";
 import { Transport } from "./src/Transport";
 import { Equalizer } from "./src/Equalizer";
 import { Devices, Pairing } from "./src/Devices";
@@ -25,7 +26,7 @@ import {
 } from "./src/model";
 
 const controllerOnly = Platform.OS === "ios";
-const tabs = ["Player", "Library", "EQ", "Devices"] as const;
+const tabs = ["Player", "Library", "Jellyfin", "EQ", "Devices"] as const;
 /** Render a shared device-aware player. No local paths or native playback handles enter React. */
 function Player() {
   const [local, setLocal] = useState<Snapshot>();
@@ -52,7 +53,7 @@ function Player() {
   const song =
     !pc && local?.version === catalogVersion ? tracks[local.index] : undefined;
   const cover = useCover(
-    song?.album,
+    song?.album === "-1" ? undefined : song?.album,
     catalogVersion,
     pc ? target?.cover : undefined
   );
@@ -211,48 +212,50 @@ function Player() {
             gap: showingPlayer ? 5 : 10,
           }}
         >
-          <View style={ui.spread}>
-            <View style={ui.row}>
-              {!!local && (
-                <Image
-                  source={require("./assets/resolibre.png")}
-                  style={{ width: 30, height: 30 }}
-                />
-              )}
-              <Text style={[ui.text, { fontSize: 18 }]}>ReSolibre</Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setPage("Devices")}
-              style={({ pressed }) => [
-                ui.row,
-                { minHeight: 44, opacity: pressed ? 0.6 : 1, gap: 5 },
-              ]}
-            >
-              {!!local && (
-                <Icon
-                  name={pc ? "Desktop" : "Phone"}
-                  size={16}
-                  color={peer ? colors.green : colors.ink}
-                />
-              )}
-              <Text
-                style={[
-                  ui.text,
-                  { fontSize: 13 },
-                  !!peer && { color: colors.green },
+          {(page !== "Jellyfin" || !target || needsDevice) && (
+            <View style={ui.spread}>
+              <View style={ui.row}>
+                {!!local && (
+                  <Image
+                    source={require("./assets/resolibre.png")}
+                    style={{ width: 30, height: 30 }}
+                  />
+                )}
+                <Text style={[ui.text, { fontSize: 18 }]}>ReSolibre</Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setPage("Devices")}
+                style={({ pressed }) => [
+                  ui.row,
+                  { minHeight: 44, opacity: pressed ? 0.6 : 1, gap: 5 },
                 ]}
               >
-                {pc
-                  ? "Desktop"
-                  : controllerOnly
-                  ? "Devices"
-                  : peer
-                  ? "Phone • linked"
-                  : "This phone"}
-              </Text>
-            </Pressable>
-          </View>
+                {!!local && (
+                  <Icon
+                    name={pc ? "Desktop" : "Phone"}
+                    size={16}
+                    color={peer ? colors.green : colors.ink}
+                  />
+                )}
+                <Text
+                  style={[
+                    ui.text,
+                    { fontSize: 13 },
+                    !!peer && { color: colors.green },
+                  ]}
+                >
+                  {pc
+                    ? "Desktop"
+                    : controllerOnly
+                    ? "Devices"
+                    : peer
+                    ? "Phone • linked"
+                    : "This phone"}
+                </Text>
+              </Pressable>
+            </View>
+          )}
           {!!notice && (
             <Text style={[ui.sub, { color: colors.warn }]}>{notice}</Text>
           )}
@@ -285,10 +288,20 @@ function Player() {
               scan={scan}
               send={send}
             />
+          ) : page === "Jellyfin" ? (
+            <Jellyfin
+              key={pc ? "pc/" + local?.link.session : "phone"}
+              pc={pc}
+              remote={target.service}
+              send={send}
+              player={() => setPage("Player")}
+              library={() => setPage("Library")}
+            />
           ) : page === "EQ" ? (
             <Equalizer pc={pc} target={target} send={send} />
           ) : pc ? (
             <Library
+              jellyfin={() => setPage("Jellyfin")}
               key={"remote/" + peerKey}
               peer={peer}
               tracks={remoteCatalog.key === peerKey ? remoteCatalog.rows : []}
@@ -302,6 +315,7 @@ function Player() {
             />
           ) : (
             <Library
+              jellyfin={() => setPage("Jellyfin")}
               key={catalogVersion}
               local={local}
               tracks={tracks}

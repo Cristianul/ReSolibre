@@ -44,6 +44,7 @@ export component ActionButton inherits Rectangle {
     callback hold-started();
     callback hold-ended();
     callback clicked();
+    callback context-requested(length, length);
 
     // End pointer capture without turning a long press or cancellation into navigation.
     function finish-hold(cancelled: bool) {
@@ -146,6 +147,9 @@ export component ActionButton inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         pointer-event(event) => {
+            if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                root.context-requested(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
             if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
                 focus.focus();
                 root.suppress-click = false;

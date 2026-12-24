@@ -50,6 +50,31 @@ impl Catalog {
 
 /// Copy the full player cover once per image revision into fixed raw pixels.
 pub(super) fn cover_pixels(s: &Snapshot) -> String {
+    if s.network
+        && s.cover.is_none()
+        && let Some(preview) = &s.catalog_preview
+    {
+        let Some(art) = &preview.art else {
+            return String::new();
+        };
+        let (width, height) = (art.width as usize, art.height as usize);
+        if !(1..=160).contains(&width)
+            || !(1..=160).contains(&height)
+            || art.rgba.len() != width * height * 4
+        {
+            return String::new();
+        }
+        // Reuse the paired player's fixed RGB transfer, never the source image or URL.
+        let mut rgb = Vec::with_capacity(resolibre_link::RGB);
+        for y in 0..SIDE {
+            let start = (y * height / SIDE) * width;
+            for x in 0..SIDE {
+                let offset = (start + x * width / SIDE) * 4;
+                rgb.extend_from_slice(&art.rgba[offset..offset + 3]);
+            }
+        }
+        return resolibre_link::artwork(&rgb).unwrap_or_default();
+    }
     let Some(cover) = s.cover.as_ref().filter(|_| !s.cover_pending) else {
         return String::new();
     };
@@ -101,7 +126,11 @@ pub(super) fn state(
         revision,
         catalog: s.queue_revision,
         index: s.current.map(|i| i as u32),
-        title: if !s.tags.title.is_empty() {
+        title: if s.network
+            && let Some(preview) = &s.catalog_preview
+        {
+            label(&preview.title)
+        } else if !s.tags.title.is_empty() {
             label(&s.tags.title)
         } else {
             s.current
@@ -141,6 +170,7 @@ pub(super) fn state(
         first: first as u32,
         queue,
         total: s.tracks.len() as u32,
+        service: None,
     }
 }
 
@@ -249,6 +279,52 @@ mod tests {
         assert!(cover_pixels(&snapshot).is_empty());
     }
 
+    /// A network preview needs neither a local queue entry nor a server address.
+    #[test]
+    fn paired_catalog_preview() {
+        use resolibre_audio::network::catalog::{Preview, Thumbnail};
+        let snapshot = Snapshot {
+            network: true,
+            catalog_preview: Some(Arc::new(Preview {
+                title: "Test song".into(),
+                art: Some(Thumbnail {
+                    width: 1,
+                    height: 1,
+                    rgba: vec![1, 2, 3, 255],
+                }),
+            })),
+            ..Default::default()
+        };
+        let art = cover_pixels(&snapshot);
+        assert_eq!(&resolibre_link::pixels(&art).unwrap()[..3], &[1, 2, 3]);
+        assert_eq!(state(&snapshot, 1, 0, art.into()).title, "Test song");
+    }
+
+    /// The same medley must be identifiable in the paired player and Library.
+    #[test]
+    fn paired_medley_titles() {
+        let mut snapshot = Snapshot {
+            network: true,
+            current: Some(0),
+            tracks: vec![TrackLabel {
+                network: false,
+                lossless: false,
+                id: 117,
+                title: "Artist – First / Second".into(),
+                search_text: "private".into(),
+                duration_seconds: Some(387),
+            }]
+            .into(),
+            ..Default::default()
+        };
+        Arc::make_mut(&mut snapshot.tags).title = "First / Second".into();
+
+        let projected = state(&snapshot, 1, 0, "".into());
+        assert_eq!(projected.title, "First ∕ Second");
+        assert_eq!(projected.queue[0].title, "Artist – First ∕ Second");
+        assert_eq!(projected.index, Some(0));
+    }
+
     /// A rescan changing labels cannot reset partial pages or redirect a selection.
     #[test]
     fn labels_wait_for_transfer_but_replacements_are_immediate() {
@@ -257,6 +333,8 @@ mod tests {
         let mut s = Snapshot {
             queue_revision: 1,
             tracks: vec![TrackLabel {
+                network: false,
+                lossless: false,
                 id: 42,
                 title: "Name".into(),
                 search_text: "private".into(),

@@ -1,8 +1,8 @@
-# Library search
+# Library search, filters and sort
 
 ## Read When
 
-Changing Library filtering or its embedded editor. Use root/core/desktop rules,
+Changing search, filters or sorting. Use root/core/desktop rules,
 both area maps, [metadata](track-metadata.md), security and the test plan.
 
 ## Do Not Read For
@@ -11,52 +11,50 @@ SQLite catalogs, saved playlists, tag editing or network search.
 
 ## Current Behavior
 
-The footer's magnifier/Search button toggles an inline editor directly above it.
-Opening focuses the editor. Ctrl+F shows Library if needed and focuses the same
-editor without clearing its query; ordinary typing/cursor keys remain text input. Typing filters all session entries live by filename,
-artist, title, album, album artist, date/year and disc/discnumber. Metadata arrives
-through the existing background reader; results refresh when tags become available.
-Missing/unreadable tags still allow filename/title matches.
+Search opens the footer editor. Ctrl+F reveals Library and focuses the existing
+query. Text keys edit it. Match all lowercase literal terms across filename,
+artist, title, album, album artist, date/year and disc/discnumber. Three or more
+isolated letters form one term within a tag. Both `aliens` and `a l i e n s` find
+`A L I E N S`. Ignore standalone dashes. Accents matter. Limit 256 Unicode characters.
+Clear, Escape and closing Search clear the query. Hiding Library retains it.
 
-Search uses Unicode lowercase and literal substrings, with all whitespace-separated
-terms required across those fields. It is accent-sensitive, with no regex, fuzzy
-matching or query operators. Queries are limited to 256 Unicode characters.
-The footer shows matching/total tracks plus unfiltered duration; empty results say “No matching tracks”.
-Clear restores all rows; closing Search or Escape also clears the query. Search
-state survives hiding the Library, but is not persisted across application restarts.
+Filter combines search with optional criteria. Over/Under exclude the minute
+limits. BPM includes both endpoints. Accept a decimal comma or point.
+Source selects all, local or network (including Jellyfin). Analyzed requires
+a complete badge. BPM requires measured tempo. Lossless checks the codec.
+Missing facts fail only requested checks. Apply commits valid ranges. Reset clears
+filters. Escape or outside click discards edits. Restart clears search and filters.
+The footer shows matching/total counts and full duration. Empty results show
+“No matching tracks”. Narrow windows collapse actions to icons.
 
-Filtering changes only presentation: queue order, playback traversal, shuffle,
-repeat and persisted entries remain intact. Original row numbers and stable IDs
-survive filtering; playing/deleting/reordering use the existing occurrence actions.
-Reordering places the source beside the visible target in the full queue. Current
-markers use the filtered index. The player's title clears search before revealing
-and selecting current. Query/model changes cancel pending row gestures.
+The [profile](session-persistence.md) retains artist or title sort (lowercase A–Z
+or Z–A). Artist ties use ascending title. Unknown artists come last. Equal keys
+keep queue order. Sorting guides navigation, EOF, MIX and analysis across the full
+Library. Search and filters only affect visibility. Named playlists and paired
+devices bypass sort and filters. Sorted results number from 1. Queue order keeps
+source numbers and permits dragging beside the visible target in the full queue.
+Stable IDs preserve visible selections. Markers use filtered positions.
+Title reveal clears search and any filter hiding current. Model changes cancel gestures.
 
 ## Key Files
 
-- `apps/desktop/src/library_search.rs`: matching and IDs. `library_search/rows.rs`
-  keeps filtered indices, formats rows on demand and binary-searches badges.
-- `apps/desktop/ui/playlist-window.slint`: filtered model/current index.
-- `apps/desktop/ui/components/playlist-panel.slint`: footer/editor composition.
-- `apps/desktop/ui/components/text-field.slint`: shared text input with native IME.
-- `crates/resolibre-audio/src/{metadata,session/metadata}.rs`: bounded searchable tags.
+- Desktop `library_search.rs`, `library_search/{filters,rows}.rs` match facts and IDs.
+- `playlist-window.slint`, `components/{playlist-panel,library-filter,text-field}.slint`
+  own controls, IME and focus.
+- Audio `metadata.rs`, `session/{metadata,analysis,library_order}.rs` supply facts and order.
 
 ## Tests
 
-`library_search::tests`: literal/Unicode matching, field combinations, duplicate
-titles, large IDs, query limits, real input, playback mapping, late tags and reveal.
-Metadata tests probe generated tagged MP3/FLAC and reject unrelated/private fields.
-Existing row gestures, queue, persistence and native Library previews are regressions.
-The X11/Wayland journey covers clearing a filter before current-track reveal;
-delayed property notifications must not reset its scroll. [Preview](../../design/library-search.png).
+`library_search::tests` covers Unicode, spelling, filters, invalid ranges, sort,
+IDs, limits, controls, late data and reveal. Restart tests check order and search.
+Native X11/Wayland checks cover compact menus and reveal scroll after delayed
+notifications. [Preview](../../design/library-search.png).
 
 ## Edge Cases
 
-Filter up to 50,000 entries in RAM. No additional probing per
-keystroke, file writes, network access, dependencies or disk cache. Only allowlisted,
-sanitized, bounded tags are retained; queries/tags/paths are not logged. Full paths
-are not searchable. Canonical Unicode normalization and catalog-scale indexing are
-future work; no new whole-app memory or physical IME validation is claimed.
+Up to 50,000 rows. Filters start no probes, analysis, network requests or writes.
+Only bounded, sanitized tags are searchable. Exclude private paths and logs.
+Canonical normalization, catalog indexing and physical IME checks remain open.
 
 ## Related Docs
 

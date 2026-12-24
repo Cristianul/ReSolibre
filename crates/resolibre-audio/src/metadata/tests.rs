@@ -177,6 +177,7 @@ fn native_metadata_and_artwork_preserve_sources() {
         let details = finish(Job::start(fixture.directory.join(name), true).unwrap()).unwrap();
         assert_eq!(details.title.as_deref(), Some("Artist 音楽 – Night Drive"));
         assert_eq!(details.duration_seconds, Some(3));
+        assert_eq!(details.lossless, Some(name == "tagged.flac"));
         for expected in ["artist 音楽", "night drive", "late hours", "2024", "2/3"] {
             assert!(details.search_text.contains(expected));
         }
@@ -246,6 +247,12 @@ fn session_metadata_follows_occurrence_identity() {
                 .iter()
                 .all(|track| track.duration_seconds == Some(3))
         {
+            assert!(
+                snapshot
+                    .tracks
+                    .iter()
+                    .all(|track| track.lossless && !track.network)
+            );
             assert_eq!(snapshot.tags.title, "Night Drive");
             assert_eq!(snapshot.tags.artist, "Artist 音楽");
             assert_eq!(snapshot.tags.album, "Late Hours");
@@ -364,9 +371,11 @@ fn persistent_metadata_reuses_unchanged_files_and_rejects_replacements() {
     let first =
         finish(Job::start_cached(path.clone(), false, Some(config.clone())).unwrap()).unwrap();
     assert!(first.duration_seconds.is_some());
+    assert_eq!(first.lossless, Some(true));
     let key = SourceKey::read(&std::fs::File::open(&path).unwrap(), 0).unwrap();
     let mut database = config.database().unwrap();
     let record = resolibre_storage::metadata::Metadata {
+        lossless: Some(true),
         title: Some("Stored label".into()),
         search_text: "stored label".into(),
         duration_seconds: Some(123),
@@ -378,9 +387,13 @@ fn persistent_metadata_reuses_unchanged_files_and_rejects_replacements() {
     let restored =
         finish(Job::start_cached(path.clone(), false, Some(config.clone())).unwrap()).unwrap();
     assert_eq!(restored.duration_seconds, Some(123));
+    assert_eq!(restored.lossless, Some(true));
     assert_eq!(restored.title.as_deref(), Some("Stored label"));
     let mut warm = Job::warm(
-        vec![(7, path.clone()), (8, fixture.directory.join("missing"))],
+        vec![
+            (7, path.clone(), None),
+            (8, fixture.directory.join("missing"), None),
+        ],
         config.clone(),
     )
     .unwrap();
@@ -395,16 +408,32 @@ fn persistent_metadata_reuses_unchanged_files_and_rejects_replacements() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].0, 7);
     assert_eq!(records[0].1.duration_seconds, Some(123));
-    // A new inode with identical bytes is deliberately reprobed for container metadata.
+    // Exact container bytes allow re-addition under a different name without another probe.
     let copy = fixture.directory.join("copy.flac");
     fs::copy(&path, &copy).unwrap();
-    let changed = finish(Job::start_cached(copy, false, Some(config)).unwrap()).unwrap();
-    assert_eq!(changed.duration_seconds, first.duration_seconds);
-    assert_ne!(changed.title, restored.title);
+    let copied = finish(Job::start_cached(copy, false, Some(config.clone())).unwrap()).unwrap();
+    assert_eq!(copied.duration_seconds, restored.duration_seconds);
+    assert_eq!(copied.title, restored.title);
+    // Unchanged audio packets with new container tags must keep their own labels.
+    ffmpeg(
+        &fixture.directory,
+        &[
+            "-i",
+            "plain.flac",
+            "-c",
+            "copy",
+            "-metadata",
+            "title=Retagged",
+            "edited.flac",
+        ],
+    );
+    let edited = fixture.directory.join("edited.flac");
+    let changed = finish(Job::start_cached(edited, false, Some(config)).unwrap()).unwrap();
+    assert_eq!(changed.title.as_deref(), Some("Retagged"));
     assert!(inspect_cached(path, false, &AtomicBool::new(true), None).is_err());
 }
 
-/// Measures maximum-queue cache hydration independently of native decoding and UI/GPU costs.
+/// Measures 5,000 local occurrences and cache hydration independently of native decoding and UI/GPU costs.
 #[test]
 #[ignore = "isolated metadata startup timing"]
 fn cached_library_startup_timing() {
@@ -414,7 +443,7 @@ fn cached_library_startup_timing() {
         fixture.directory.join("cache"),
     ));
     finish(Job::start_cached(path.clone(), false, Some(config.clone())).unwrap()).unwrap();
-    let entries = (0..1024).map(|id| (id, path.clone())).collect();
+    let entries = (0..5000).map(|id| (id, path.clone(), None)).collect();
     let started = Instant::now();
     let mut job = Job::warm(entries, config).unwrap();
     let records = loop {
@@ -424,14 +453,14 @@ fn cached_library_startup_timing() {
         assert!(started.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(1));
     };
-    assert_eq!(records.len(), 1024);
+    assert_eq!(records.len(), 5000);
     assert!(
         records
             .iter()
             .all(|(_, details)| details.duration_seconds.is_some() && details.cover.is_none())
     );
     println!(
-        "cached 1024 occurrences: {} ms",
+        "cached 5000 occurrences: {} ms",
         started.elapsed().as_millis()
     );
     let status = fs::read_to_string("/proc/self/status").unwrap();
@@ -441,4 +470,136 @@ fn cached_library_startup_timing() {
     {
         println!("{line}");
     }
+}
+
+/// Time distinct, previously indexed offline occurrences through the actual session and playlist switch.
+#[test]
+#[ignore = "isolated metadata startup timing"]
+fn offline_library_startup_timing() {
+    const COUNT: usize = 5000;
+    let profile = tempfile::tempdir().unwrap();
+    let config = crate::analysis_cache::CacheConfig::new(profile.path().join("cache"));
+    let mut database = config.database().unwrap();
+    let mut paths = Vec::new();
+    let mut keys = Vec::new();
+    for index in 0..COUNT {
+        let path = format!("smb://nas/music/{index}.flac");
+        let key = resolibre_storage::metadata::network_reference(&path, "listener");
+        let record = resolibre_storage::metadata::Metadata {
+            lossless: Some(true),
+            title: Some(format!("Title {index}")),
+            search_text: "artist".into(),
+            duration_seconds: Some(180),
+        };
+        database
+            .save_linked_metadata(&key, &record, Some(&key))
+            .unwrap();
+        paths.push(PathBuf::from(path));
+        keys.push(key);
+    }
+    drop(database);
+    let saved = crate::session::SavedSession {
+        paths: paths.into(),
+        label_keys: keys.into(),
+        ..Default::default()
+    };
+    let playlist = saved.paths.iter().rev().cloned().collect::<Vec<_>>().into();
+    let session =
+        Session::start_with_analysis_cache(AudioOutput::Silent, Some(profile.path().join("cache")))
+            .unwrap();
+    for (command, first) in [
+        (SessionCommand::Restore(saved), "Title 0"),
+        (SessionCommand::Playlists(Some(playlist)), "Title 4999"),
+        (SessionCommand::Playlists(None), "Title 0"),
+    ] {
+        let start = Instant::now();
+        let revision = session.submit(command).unwrap();
+        loop {
+            let view = session.snapshot();
+            if view.revision >= revision
+                && view.tracks.len() == COUNT
+                && view.tracks[0].title == first
+                && view.tracks.iter().all(|track| {
+                    track.duration_seconds == Some(180) && track.search_text.contains("artist")
+                })
+            {
+                assert!(!view.network && view.reconnect.is_none() && view.analysis_pending == 0);
+                println!(
+                    "5000 offline rows, revision {revision}: {} ms",
+                    start.elapsed().as_millis()
+                );
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+/// Sort keys retain field boundaries across missing tags, punctuation and older cache records.
+#[test]
+fn library_sort_fields_keep_artist_and_song_separate() {
+    for (tags, expected) in [
+        (
+            json!({"artist":"B – C","title":"Été – Live"}),
+            ("b – c", "été – live"),
+        ),
+        (json!({"title":"B – C","album":"Secret"}), ("", "b – c")),
+        (json!({"artist":"Solo"}), ("solo", "file.flac")),
+        (json!({"album":"Album","year":"2020"}), ("", "file.flac")),
+    ] {
+        let document = json!({"streams":[{"codec_type":"audio","tags":tags}]});
+        let display = track_title(&document).unwrap_or_else(|| "File.flac".into());
+        let search = format!("file.flac\n{}", search_tags(&document));
+        assert_eq!(library_sort_fields(&display, &search), expected);
+    }
+    assert_eq!(
+        library_sort_fields("B – C – Song", "file\nb – c\nsong\nalbum"),
+        ("b – c", "song")
+    );
+    assert_eq!(
+        library_sort_fields("B – C", "file\nb – c\nalbum"),
+        ("", "b – c")
+    );
+    assert_eq!(
+        library_sort_fields("File", "file\nalbum\n2020"),
+        ("", "file")
+    );
+}
+
+/// Earlier profiles retain searchable text while the metadata worker fills missing codec flags.
+#[test]
+fn legacy_local_codec_is_refreshed_without_analyzing_audio() {
+    let fixture = Fixture::new();
+    let path = fixture.directory.join("plain.flac");
+    let profile = fixture.directory.join("legacy-cache");
+    let config = crate::analysis_cache::CacheConfig::new(profile.clone());
+    let key = SourceKey::read(&std::fs::File::open(&path).unwrap(), 0).unwrap();
+    let record = resolibre_storage::metadata::Metadata {
+        title: Some("Kept".into()),
+        search_text: "old".into(),
+        duration_seconds: Some(3),
+        lossless: None,
+    };
+    config
+        .database()
+        .unwrap()
+        .save_metadata(&key.metadata_key(), &record)
+        .unwrap();
+    let session = Session::start_with_analysis_cache(AudioOutput::Silent, Some(profile)).unwrap();
+    session.submit(SessionCommand::Add(vec![path])).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let snapshot = session.snapshot();
+        assert_eq!(snapshot.analysis_pending, 0);
+        if snapshot.tracks.first().is_some_and(|track| track.lossless) {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        config.labels(&key.metadata_key()).unwrap().lossless,
+        Some(true)
+    );
 }

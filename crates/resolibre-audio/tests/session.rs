@@ -876,6 +876,7 @@ fn restore_preserves_intent_without_opening_audio() {
     use resolibre_core::queue::RepeatMode;
     let fixture = Fixture::new(5);
     let saved = SavedSession {
+        label_keys: Default::default(),
         mix_enabled: false,
         paths: vec![
             fixture.directory.join("missing.mp3"),
@@ -1415,14 +1416,14 @@ fn rhythm_and_full_analysis_are_automatic_for_playback_and_mix() {
     });
     assert!(
         first.next_rhythm.is_none(),
-        "MIX off must not prepare the next track"
+        "MIX off must not start a dedicated next-rhythm probe"
     );
     let revision = session.submit(Command::SetMix(true)).unwrap();
     let prepared = wait(&session, revision, |snapshot| {
         snapshot.next_rhythm.is_some()
     });
     assert!(first.library_analysis.contains_key(&first.tracks[0].id));
-    assert!(!first.library_analysis.contains_key(&first.tracks[1].id));
+    assert!(first.library_analysis.contains_key(&first.tracks[1].id));
     let RhythmStatus::Ready(report) = &first.rhythm else {
         unreachable!()
     };
@@ -3144,4 +3145,110 @@ fn multi_selection_keeps_playback_and_rejects_stale_occurrences() {
     let stopped = wait(&session, revision, |s| s.state == SessionState::Stopped);
     assert_eq!(stopped.tracks[0].id, ids[4]);
     assert_eq!(fs::read(&fixture.path).unwrap(), fixture.bytes);
+}
+
+/// A folder opens with one job. Navigation promotes just the playing pair before resuming imports.
+#[test]
+fn folder_analysis_stays_incremental_across_navigation() {
+    use resolibre_audio::session::LibraryAnalysisStatus as Status;
+
+    let fixture = Fixture::new(12);
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    let revision = session
+        .submit(Command::ImportFolder {
+            paths: vec![fixture.path.clone(); 8],
+            replace: false,
+        })
+        .unwrap();
+    let imported = wait(&session, revision, |s| s.tracks.len() == 8);
+    assert_eq!(imported.analysis_pending, 1);
+    let ids: Vec<_> = imported.tracks.iter().map(|track| track.id).collect();
+    let revision = session
+        .submit(Command::Queue(QueueAction::Select(ids[4])))
+        .unwrap();
+    let playing = wait(&session, revision, |s| s.state == SessionState::Playing);
+    assert!(!playing.mix_enabled);
+    assert!(playing.analysis_pending <= 2);
+    assert!(playing.library_analysis.contains_key(&ids[4]));
+    assert!(playing.library_analysis.contains_key(&ids[5]));
+    let resumed = wait(&session, revision, |s| {
+        assert!(s.analysis_pending <= 2);
+        s.library_analysis.get(&ids[5]) == Some(&Status::Complete)
+    });
+    assert_eq!(
+        resumed.library_analysis.get(&ids[4]),
+        Some(&Status::Complete)
+    );
+    assert_eq!(resumed.analysis_pending, 1);
+    assert!(!resumed.library_analysis.contains_key(&ids[7]));
+    let revision = session.submit(Command::CancelAllAnalysis).unwrap();
+    wait(&session, revision, |s| s.analysis_pending == 0);
+    std::thread::sleep(Duration::from_millis(350));
+    let cancelled = session.snapshot();
+    assert_eq!(cancelled.analysis_pending, 0);
+    assert!(!cancelled.library_analysis.contains_key(&ids[7]));
+    assert_eq!(cancelled.current, Some(4));
+    close(session);
+}
+
+/// Resort live audio, follow ordered controls and EOF, then return from a manual playlist.
+#[test]
+fn library_sort_drives_live_navigation_and_natural_completion() {
+    use resolibre_audio::session::LibraryOrder;
+    let fixture = Fixture::new(8);
+    let paths = ["Zulu.wav", "Alpha.wav", "Mike.wav"].map(|name| fixture.directory.join(name));
+    for path in &paths {
+        fs::copy(&fixture.path, path).unwrap();
+    }
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    let revision = session.submit(Command::Open(paths.to_vec())).unwrap();
+    let first = wait(&session, revision, |s| s.state == SessionState::Playing);
+    assert_eq!(first.current, Some(0));
+
+    let ascending = Command::SetLibraryOrder(LibraryOrder::TitleAscending);
+    let revision = session.submit(ascending).unwrap();
+    let sorted = wait(&session, revision, |_| true);
+    assert_eq!(sorted.playback_order.as_deref(), Some([1, 2, 0].as_slice()));
+    assert_eq!(sorted.generation, first.generation);
+    assert_eq!(sorted.current, Some(0));
+    assert!(!sorted.can_next);
+
+    let revision = session.submit(Command::Previous).unwrap();
+    let middle = wait(&session, revision, |s| s.state == SessionState::Playing);
+    assert_eq!(middle.current, Some(2));
+    assert!(middle.can_next);
+    let revision = session.submit(Command::Next).unwrap();
+    let last = wait(&session, revision, |s| s.state == SessionState::Playing);
+    assert_eq!(last.current, Some(0));
+
+    let revision = session
+        .submit(Command::SetLibraryOrder(LibraryOrder::TitleDescending))
+        .unwrap();
+    let reversed = wait(&session, revision, |s| s.can_next && s.seekable);
+    assert_eq!(reversed.generation, last.generation);
+    let revision = session
+        .submit(Command::Seek {
+            generation: reversed.generation,
+            seconds: 7.6,
+        })
+        .unwrap();
+    let successor = wait(&session, revision, |s| {
+        s.generation != last.generation && s.state == SessionState::Playing
+    });
+    assert_eq!(successor.current, Some(2));
+    assert_eq!(successor.saved.paths.as_ref(), paths.as_slice());
+
+    let revision = session
+        .submit(Command::Playlists(Some(paths.to_vec().into())))
+        .unwrap();
+    let playlist = wait(&session, revision, |_| true);
+    assert!(playlist.playback_order.is_none());
+    let revision = session.submit(Command::Playlists(None)).unwrap();
+    let restored = wait(&session, revision, |_| true);
+    assert_eq!(
+        restored.playback_order.as_deref(),
+        Some([0, 2, 1].as_slice())
+    );
+    assert_eq!(restored.current, Some(2));
+    close(session);
 }

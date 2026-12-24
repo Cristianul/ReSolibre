@@ -247,7 +247,12 @@ fn native_playlist_preview() {
             search_text: Default::default(),
             id: number.to_string().into(),
             number: number.to_string().into(),
-            title: format!("{number:02} · Night Drive — 音楽.flac").into(),
+            title: match number {
+                1 => "Coldplay – 🪐 🌎 ❤️ ♾️ ✨".into(),
+                2 => "🤍 – 🌈 👽 2026".into(),
+                4 => "🪐".into(),
+                _ => format!("{number:02} · Night Drive — 音楽.flac").into(),
+            },
         })
         .collect::<Vec<_>>();
     main.set_tracks(ModelRc::new(VecModel::from(rows)));
@@ -273,7 +278,7 @@ fn native_playlist_preview() {
     main.set_analysis_pending(2);
     main.set_library_duration("01:03:30".into());
     main.set_current(2);
-    main.set_track_title("Night Drive — 音楽".into());
+    main.set_track_title("Coldplay – 🪐 🌎 ❤️ ♾️ ✨".into());
     main.set_playing(true);
     main.set_state_label("Playing · Local audio".into());
     main.set_can_play(true);
@@ -332,7 +337,17 @@ fn native_playlist_preview() {
                     if name == "playlist.png" {
                         // Sample the clear gap after Analyze, across the panel's former bottom edge.
                         let scale = window.scale_factor();
-                        let x = (232. * scale) as usize;
+                        let playlist = owner.borrow().test_window();
+                        assert_emoji_visible(&playlist, &pixels, scale);
+                        let analysis =
+                            i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+                                &playlist,
+                                "Cancel library analysis",
+                            )
+                            .next()
+                            .unwrap();
+                        let gap = analysis.absolute_position().x + analysis.size().width + 2.;
+                        let x = (gap * scale) as usize;
                         let seam = pixels.height() as usize - (16. * scale) as usize;
                         let offset = (seam * pixels.width() as usize + x) * 4;
                         let stride = pixels.width() as usize * 4;
@@ -407,6 +422,39 @@ fn native_playlist_preview() {
                     image::ColorType::Rgba8,
                 )
                 .unwrap();
+                crate::ui_tests::click(&playlist, "Sort library");
+                let pixels = playlist.window().take_snapshot().unwrap();
+                image::save_buffer(
+                    directory.join(if wayland {
+                        "wayland-library-sort.png"
+                    } else {
+                        "library-sort.png"
+                    }),
+                    pixels.as_bytes(),
+                    pixels.width(),
+                    pixels.height(),
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+                crate::ui_tests::send_key(&playlist, slint::platform::Key::Escape);
+                crate::ui_tests::click(&playlist, "Filter library");
+                crate::ui_tests::click(&playlist, "Network");
+                crate::ui_tests::click(&playlist, "Lossless");
+                let pixels = playlist.window().take_snapshot().unwrap();
+                image::save_buffer(
+                    directory.join(if wayland {
+                        "wayland-library-filter.png"
+                    } else {
+                        "library-filter.png"
+                    }),
+                    pixels.as_bytes(),
+                    pixels.width(),
+                    pixels.height(),
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+                crate::ui_tests::send_key(&playlist, slint::platform::Key::Escape);
+                assert!(!playlist.get_filter_open());
                 if !wayland {
                     use slint::winit_030::WinitWindowAccessor;
                     moved_position = playlist
@@ -488,4 +536,30 @@ fn multi_actions_forward_one_batch() {
         *actions.borrow(),
         [(false, expected.clone()), (true, expected)]
     );
+}
+
+/// Check the title area alone. A color-only fallback used to leave a blank gap here.
+fn assert_emoji_visible(
+    playlist: &PlaylistWindow,
+    pixels: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    scale: f32,
+) {
+    let row = i_slint_backend_testing::ElementHandle::find_by_accessible_label(playlist, "4 🪐")
+        .next()
+        .unwrap();
+    let position = row.absolute_position();
+    let top = (position.y * scale) as usize;
+    let bottom = ((position.y + row.size().height) * scale) as usize;
+    let left = ((position.x + 24.) * scale) as usize;
+    let right = ((position.x + 54.) * scale) as usize;
+    let mut ink = 0;
+    for y in top..bottom {
+        let start = y * pixels.width() as usize;
+        for pixel in &pixels.as_slice()[start + left..start + right] {
+            if pixel.g > 110 {
+                ink += 1;
+            }
+        }
+    }
+    assert!(ink > 8, "emoji-only title is blank");
 }

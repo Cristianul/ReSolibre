@@ -55,6 +55,8 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(id, duration)| TrackLabel {
+                network: false,
+                lossless: false,
                 id: id as u64,
                 title: String::new(),
                 search_text: String::new(),

@@ -1,7 +1,7 @@
 import { ActionButton } from "controls.slint";
 import { Theme } from "theme.slint";
 
-// One contextual decision surface for both drop targets; outside click and Escape cancel.
+// One contextual decision surface for all Library imports; outside click and Escape cancel.
 export component ImportMenu inherits Rectangle {
     in property <float> anchor-x: 24;
     in property <float> anchor-y: 48;
@@ -21,9 +21,9 @@ export component ImportMenu inherits Rectangle {
             background: Theme.inset;
             VerticalLayout {
                 padding: 8px; spacing: 4px;
-                Text { text: @tr("Import music"); color: Theme.muted; font-size: 11px; height: 18px; }
+                Text { text: @tr("Import into Library"); color: Theme.muted; font-size: 11px; height: 18px; }
                 add := ActionButton { compact: true; quiet: true; show-icon: false; align-left: true; label: @tr("Add music"); caption: @tr("Add"); clicked => { root.choose(0); } }
-                ActionButton { compact: true; quiet: true; show-icon: false; align-left: true; label: @tr("Replace library"); caption: @tr("Replace"); clicked => { root.choose(1); } }
+                ActionButton { compact: true; quiet: true; show-icon: false; align-left: true; label: @tr("Replace library"); caption: @tr("Replace all"); clicked => { root.choose(1); } }
             }
         }
     }

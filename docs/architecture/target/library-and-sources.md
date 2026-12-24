@@ -2,8 +2,8 @@
 
 ## Scope and source capabilities
 
-[SMB, SFTP and FTP browsing, import and playback](../features/network-playback.md) precede Jellyfin
-and Navidrome. Local playback stays independent. Use progressive reads. Restoring references never initiates a connection.
+[SMB, SFTP and FTP browsing, import and playback](../features/network-playback.md) and [Jellyfin](../features/jellyfin.md) precede Navidrome.
+Jellyfin defaults to verified HTTPS. Explicit HTTP is for trusted private networks only. Local playback stays independent. Use progressive reads. Restoring references never initiates a connection.
 Play may reuse the last confirmed folder login for its descendants, including
 explicit guest access. Prompt when missing or rejected. Temporary previews stay out of the saved queue.
 Require signing for SMB accounts, encryption for explicit SMB3 and verified
@@ -65,4 +65,4 @@ bounded timeshift are separate [future targets](analysis-and-radio.md).
 [libsmb2](https://github.com/sahlberg/libsmb2),
 [security/privacy](security-and-privacy.md) and the
 [test plan](../../testing/test-plan.md) cover source isolation, bounded reads,
-recovery and unchanged originals. Playlist needs are reevaluated after Jellyfin browse/play; defer unless needed.
+recovery and unchanged originals. Jellyfin exposes account playlists read-only. Desktop M3U8 lists support mixed sources.

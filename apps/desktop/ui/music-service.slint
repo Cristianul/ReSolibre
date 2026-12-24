@@ -1,0 +1,188 @@
+import { MediaText } from "components/media-text.slint";
+import { ImportMenu } from "components/import-menu.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "components/theme.slint";
+import { TextField } from "components/text-field.slint";
+import { ActionButton, Choice, Icon } from "components/controls.slint";
+
+export struct ServiceRow {
+    title: string, detail: string, duration: string,
+    artwork: image, covered: bool, playable: bool, collection: bool,
+}
+
+component Key inherits ActionButton {
+    compact: true; show-icon: false; label: self.caption;
+    caption-size: 12px; height: 30px;
+}
+
+component Sleeve inherits Rectangle {
+    in property <ServiceRow> entry;
+    background: Theme.raised;
+    border-radius: 4px; clip: true;
+    if root.entry.covered: Image { source: root.entry.artwork; image-fit: cover; }
+    if !root.entry.covered: Icon {
+        source: @image-url("assets/music-2.svg"); colorize: Theme.muted;
+        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+    }
+}
+
+// Service navigation is independent of the file chooser and the player's queue.
+export component MusicService inherits Window {
+    title: "ReSolibre · Jellyfin";
+    icon: @image-url("assets/resolibre.png");
+    background: Theme.shell;
+    preferred-width: 860px; preferred-height: 580px;
+    min-width: 660px; min-height: 406px;
+    in property <[string]> libraries;
+    in-out property <int> library;
+    in property <[ServiceRow]> entries;
+    in property <int> section;
+    in property <string> heading;
+    in property <string> error;
+    in property <string> notice;
+    in property <int> offset;
+    in property <int> total;
+    in property <bool> busy;
+    in property <bool> importing;
+    in property <bool> import-menu;
+    callback import-choice(int);
+    in property <bool> grid;
+    in property <bool> can-back;
+    in property <bool> can-add;
+    in-out property <string> search-text;
+    callback navigate(int);
+    callback switch-library(int);
+    callback search(string);
+    callback back();
+    callback reload();
+    callback page(int);
+    callback activate(int);
+    callback add(int);
+    callback disconnect();
+    callback show-library();
+
+    changed entries => { scroll.content-y = 0px; }
+    HorizontalLayout {
+        padding: Theme.compact-padding; spacing: Theme.compact-gap;
+        Rectangle {
+            width: 166px; background: Theme.panel; border-radius: Theme.window-radius;
+            VerticalLayout {
+                padding: Theme.compact-padding; spacing: Theme.compact-gap;
+                Text {
+                    height: 36px; text: "Jellyfin"; color: Theme.accent;
+                    font-size: 21px; font-weight: 700; vertical-alignment: center;
+                }
+                Choice {
+                    label: @tr("Music library"); values: root.libraries;
+                    selected <=> root.library; compact: true; height: 32px;
+                    enabled: root.libraries.length > 1;
+                    chosen(index) => { root.switch-library(index); }
+                }
+                Rectangle { height: 1px; background: Theme.edge; }
+                for name[index] in [@tr("Artists"), @tr("Albums"), @tr("Songs"), @tr("Playlists"), @tr("Favorites"), @tr("Recently Added")]: Key {
+                    caption: name; caption-size: 13px; align-left: true;
+                    active: root.section == index; list-entry: true;
+                    clicked => { root.navigate(index); }
+                }
+                Rectangle { vertical-stretch: 1; }
+                Key { caption: @tr("Change server"); clicked => { root.disconnect(); } }
+            }
+        }
+        VerticalLayout {
+            spacing: Theme.compact-gap;
+            HorizontalLayout {
+                height: 30px; spacing: Theme.compact-gap;
+                TextField {
+                    label: @tr("Search Jellyfin"); placeholder: @tr("Search artists, albums and songs");
+                    text <=> root.search-text;
+                    accepted => { root.search(self.text); }
+                    dismissed => { root.search-text = ""; }
+                }
+                Key {
+                    width: 88px; caption: @tr("Search"); show-icon: true;
+                    icon: @image-url("assets/search.svg"); enabled: root.search-text != "";
+                    clicked => { root.search(root.search-text); }
+                }
+            }
+            HorizontalLayout {
+                height: 36px; spacing: Theme.compact-gap;
+                if root.can-back: Key { width: 62px; caption: @tr("Back"); clicked => { root.back(); } }
+                MediaText {
+                    text: root.heading; color: Theme.text; font-size: 19px; font-weight: 600;
+                    overflow: elide; vertical-alignment: center; horizontal-stretch: 1;
+                }
+                Key { width: 82px; enabled: !root.importing; caption: @tr("Library"); clicked => { root.show-library(); } }
+                if root.can-add: Key { width: 130px; caption: root.importing ? @tr("Cancel") : @tr("Add to Library"); clicked => { root.add(-1); } }
+            }
+            Rectangle {
+                vertical-stretch: 1; background: Theme.panel; border-radius: Theme.window-radius;
+                scroll := ScrollView {
+                    private property <int> columns: root.grid ? clamp(floor(self.visible-width / 144px), 3, 6) : 1;
+                    private property <length> cell: self.visible-width / self.columns;
+                    private property <length> stride: root.grid ? self.cell + 44px : 62px;
+                    content-width: self.visible-width;
+                    content-height: ceil(root.entries.length / self.columns) * self.stride;
+                    for row[index] in root.entries: Rectangle {
+                        x: mod(index, scroll.columns) * scroll.cell;
+                        y: floor(index / scroll.columns) * scroll.stride;
+                        width: scroll.cell; height: scroll.stride;
+                        ActionButton {
+                            width: parent.width - (row.playable ? 58px : 0px);
+                            compact: true; show-icon: false; list-entry: true;
+                            label: row.playable ? @tr("Play {}", row.title) : row.title;
+                            enabled: !root.busy && (row.playable || row.collection);
+                            clicked => { root.activate(index); }
+                        }
+                        art := Sleeve {
+                            x: 8px; y: 8px; entry: row;
+                            width: root.grid ? parent.width - 16px : 46px; height: self.width;
+                        }
+                        VerticalLayout {
+                            x: root.grid ? 8px : 66px; y: root.grid ? art.height + 13px : 10px;
+                            width: parent.width - self.x - (root.grid ? 8px : 142px);
+                            height: 42px; spacing: 2px;
+                            MediaText { text: row.title; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
+                            MediaText { text: row.detail; color: Theme.muted; font-size: 12px; overflow: elide; }
+                        }
+                        if row.playable: HorizontalLayout {
+                            x: parent.width - 138px; y: 16px; height: 30px; width: 130px; spacing: 5px;
+                            Text { text: row.duration; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                            Key {
+                                width: 32px; enabled: !root.busy; show-icon: true; icon: @image-url("assets/play.svg");
+                                label: @tr("Play track {}", row.title); clicked => { root.activate(index); }
+                            }
+                            Key {
+                                width: 44px; enabled: !root.busy; caption: @tr("Add"); label: @tr("Add {}", row.title);
+                                clicked => { root.add(index); }
+                            }
+                        }
+                    }
+                }
+                if root.entries.length == 0: Text {
+                    text: root.busy ? @tr("Loading…") : root.error != "" ? root.error : @tr("No results");
+                    color: root.error == "" ? Theme.muted : Theme.error; wrap: word-wrap;
+                    horizontal-alignment: center; vertical-alignment: center; accessible-live-region: polite;
+                }
+            }
+            HorizontalLayout {
+                height: 30px; spacing: Theme.compact-gap;
+                Text {
+                    text: root.error != "" ? root.error : root.notice != "" ? root.notice :
+                        root.total > 0 ? @tr("{}–{} of {}", root.offset + 1, root.offset + root.entries.length, root.total) : "";
+                    color: root.error != "" ? Theme.error : Theme.muted;
+                    horizontal-stretch: 1; overflow: elide; font-size: 12px; vertical-alignment: center;
+                    accessible-live-region: polite;
+                }
+                Key { width: 64px; caption: @tr("Reload"); clicked => { root.reload(); } }
+                Key { width: 72px; caption: @tr("Previous"); enabled: !root.busy && root.offset > 0; clicked => { root.page(-1); } }
+                Key { width: 60px; caption: @tr("Next"); enabled: !root.busy && root.offset + root.entries.length < root.total; clicked => { root.page(1); } }
+            }
+        }
+    }
+    ImportMenu {
+        visible: root.import-menu;
+        anchor-x: root.width / 1px - 194;
+        anchor-y: 78;
+        choose(choice) => { root.import-choice(choice); }
+    }
+}

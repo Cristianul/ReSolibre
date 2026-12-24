@@ -197,8 +197,9 @@ impl Worker {
             | Command::AnalyzeTracks(_)
             | Command::CancelAllAnalysis
             | Command::CancelAnalysis { .. }
+            | Command::SetLibraryOrder(_)
             | Command::Add(_)
-            | Command::ImportFolder(_)
+            | Command::ImportFolder { replace: false, .. }
             | Command::SetMix(true) => {}
             Command::Next if self.snapshot.audible_next.is_some() => {}
             Command::Previous if self.snapshot.display_next => {}
@@ -723,16 +724,18 @@ impl Worker {
         }) {
             return Ok(false);
         }
+        let mut lookahead = self.queue.clone();
+        let next = lookahead.advance(Advance::Ended);
+        if next.is_none() || lookahead.current_id() != self.mixing.incoming_id() {
+            // A late tag can change the successor on the very tick of EOF.
+            self.cancel_mix()?;
+            return Ok(false);
+        }
         let mut incoming = self
             .mixing
             .incoming
             .take()
             .ok_or(PlaybackError::InvalidEvent)?;
-        let mut lookahead = self.queue.clone();
-        let next = lookahead.advance(Advance::Ended);
-        if next.is_none() || lookahead.current_id() != Some(incoming.id) {
-            return Err(PlaybackError::InvalidEvent);
-        }
         incoming.player.set_amplitude(self.amplitude)?;
         if for_seek {
             incoming.player.set_mix_speed(1.0)?;
@@ -752,6 +755,7 @@ impl Worker {
         self.snapshot.eq_sample_rate = incoming.player.equalizer_rate();
         self.queue = lookahead;
         self.analysis.reset(&mut self.snapshot);
+        self.snapshot.catalog_preview = None;
         self.snapshot.network = matches!(incoming.player.input, crate::Input::Network(_));
         self.snapshot.edge_status = EdgeStatus::Off;
         self.player = Some(incoming.player);

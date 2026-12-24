@@ -6,6 +6,7 @@ pub mod metadata;
 #[cfg(test)]
 mod tests;
 mod track_sources;
+pub use track_sources::TrackBadge;
 mod validation;
 
 use audio_identity::AudioIdentity;
@@ -17,7 +18,7 @@ use std::time::Duration;
 const MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ROWS: usize = 1000;
 const MAX_PAYLOAD_BYTES: usize = 192 * 1024 * 1024;
-const SCHEMA: i64 = 7;
+const SCHEMA: i64 = 9;
 
 /// One connection owned by an analysis worker; neither UI nor playback callbacks use SQLite.
 pub struct AnalysisCache {

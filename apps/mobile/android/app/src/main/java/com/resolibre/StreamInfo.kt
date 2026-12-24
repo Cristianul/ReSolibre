@@ -51,3 +51,18 @@ internal fun readStreamInfo(context: Context, track: Track): JSONObject? {
 
 /** Android versions before API 29 have no default-value overload. */
 private fun MediaFormat.number(key: String): Int = if (containsKey(key)) getInteger(key) else -1
+
+/** Use the active decoder input for streams without opening another network request. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun streamFacts(format: androidx.media3.common.Format): JSONObject? {
+    val mime = format.sampleMimeType?.takeIf { it.length <= 64 } ?: return null
+    val prefix =
+        format.initializationData.firstOrNull()?.takeIf { it.size >= 42 }?.copyOf(42)
+            ?: ByteArray(0)
+    val raw = Native.describe(mime, format.sampleRate, format.channelCount, prefix) ?: return null
+    val result = JSONObject(raw)
+    if (!result.getBoolean("lossless") && format.averageBitrate in 1000..10000000) {
+        result.put("kbps", (format.averageBitrate + 500) / 1000)
+    }
+    return result
+}

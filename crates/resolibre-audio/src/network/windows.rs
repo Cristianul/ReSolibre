@@ -32,8 +32,14 @@ impl Channel {
                 command.env(key, value);
             }
         }
+        // The combined adapters exceed the Windows command line limit. Send the
+        // trusted program before the request on the same private binary pipe.
+        let bootstrap = format!(
+            "import sys; exec(sys.stdin.buffer.read({}))",
+            super::READER.len()
+        );
         let mut child = command
-            .args(["-I", "-S", "-c", super::READER])
+            .args(["-I", "-S", "-c", &bootstrap])
             .stdin(Stdio::piped())
             .stdout(output)
             .stderr(Stdio::null())
@@ -56,7 +62,9 @@ impl Channel {
             .name("network-start".into())
             .spawn(move || {
                 // A failed bootstrap is reported by the bounded header read.
-                let _ = initial.as_ref().write_all(&packet);
+                if initial.as_ref().write_all(super::READER.as_bytes()).is_ok() {
+                    let _ = initial.as_ref().write_all(&packet);
+                }
             });
         match startup {
             Ok(startup) => Ok(Self {

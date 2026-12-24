@@ -40,14 +40,17 @@ fn probe(
     cache: Option<&CacheConfig>,
 ) -> Result<Details, ()> {
     let end = Instant::now() + Duration::from_secs(8);
+    let reference = track.label_key;
     let source = Source::probe(track).map_err(|_| ())?;
     let facts = source
         .prepare_index(cancel, cache.is_some())
         .map_err(|_| ())?;
     if let (Some(cache), Some(facts)) = (cache, facts)
         && let Some(labels) = cache.labels(&facts)
+        && labels.lossless.is_some()
     {
         source.verify_hit(cancel).map_err(|_| ())?;
+        cache.link_network_hit(&reference, &facts);
         return Ok(labels);
     }
     let mut player =
@@ -57,10 +60,10 @@ fn probe(
         match player.poll_event_timeout(0.025).map_err(|_| ())? {
             Some(PlaybackEvent::Loaded) => {
                 let labels = details(&mut player)?;
-                if let (Some(cache), Some(facts)) = (cache, facts)
+                if let Some(cache) = cache
                     && !cancel.load(Ordering::Acquire)
                 {
-                    cache.save_labels(&facts, &labels);
+                    cache.save_labels(&facts.unwrap_or(reference), &labels, Some(&reference));
                 }
                 return Ok(labels);
             }
@@ -95,6 +98,9 @@ fn details(player: &mut LocalPlayer) -> Result<Details, ()> {
         title: super::track_title(&json),
         search_text: super::search_tags(&json),
         duration_seconds: super::track_duration(&json),
+        lossless: player.stream_info().ok().flatten().map(|info| {
+            info.codec.compression() == resolibre_core::track_info::CompressionKind::Lossless
+        }),
         cover: None,
     })
 }

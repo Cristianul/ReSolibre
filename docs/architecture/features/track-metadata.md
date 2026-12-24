@@ -3,34 +3,26 @@
 ## Read When
 
 Changing read-only tags, durations, Library labels or covers.
-Use root/core/desktop rules, both area maps and the test plan.
 
 ## Do Not Read For
 
 Tag editing, library catalogs, technical codec/provenance analysis or live spectra.
-The [analysis plan](../../plans/track-analysis-plan.md) remains separate and active.
+See [analysis](../../plans/track-analysis-plan.md).
 
 ## Current Behavior
 
-[Network](network-playback.md) verifies cached labels or probes headers.
-Playback promotes queued headers and requeues interrupted probes. Full probes
-supersede headers. Never index temporary files.
+Library and playlists share one SQLite label index. Restore, additions and queue switches batch missing labels on a worker. Local hits recheck open file facts. [Network](network-playback.md) restores last-known display fields offline via opaque account/address keys, without login or playback authority. Reconnect verifies source freshness. Older sessions need a connection to establish keys. Playlist switches reuse unambiguous Library references and defer live indexing until cache misses are known.
 
-Local restore loads unchanged SQLite rows in bulk and probes misses. Selection
-bypasses restore. Late rows cannot replace fresh labels. Playback never waits
-for cancelled probes. Container tags override first-stream tags. Both views
+Selection bypasses restore. Late rows cannot replace fresh labels. Playback promotes queued headers, requeues interrupted probes and never waits for cancellation. Full probes supersede headers. Never index temporary files. Container tags override first-stream tags. Both views
 show `Artist – Title`, title alone or a sanitized filename. Match keys ignoring
 case, neutralize controls/bidi and cap fields at 160 Unicode characters.
 Paths, order and playback stay unchanged.
 
-One job reads embedded pictures for the selected track, then MIX next.
-Exclude ordinary video, folder art and external images. Center-fill square
-covers or show the forest fallback. Changing/reopening an occurrence marks its new cover pending;
-the UI retains the last image until a definitive cover or missing-art result on
-ordinary handover. During Next focus in an overlap, it shows the incoming cover
-or its loading fallback immediately. Accessibility reports loading during
-probing. Removing the last track clears it. Stale results never become
-another track's cover. Pause/Stop retain the selected cover; restore never autoplays.
+One worker reads embedded pictures for current, then MIX next. Exclude video,
+folder art and external images. Center-fill squares or use the forest fallback.
+Retain the previous image during ordinary handover. Overlap focus immediately
+shows incoming art or loading. Report pending art to accessibility. Ignore stale
+results. Pause/Stop retain art. Empty queues clear it. Restore never autoplays.
 
 `ffprobe` and `ffmpeg` run with descriptor-only input, allowlisted demuxers, no
 network protocols, no FFREPORT, private stdout and discarded native diagnostics.
@@ -43,22 +35,22 @@ Only current and prepared-next cover bytes (plus the previous UI image during ha
 50,000 bounded labels/search records stay in RAM.
 Reopening re-probes that source; edits to unselected files await re-add/reopen.
 Unavailable helpers/media use fallbacks, with one sanitized warning per session.
-Sources are never modified. No technical lossless/authenticity claims are inferred.
+Sources are never modified. Lossless uses Track Info's codec allowlist, independent
+of extension or recording provenance. Older labels keep their text. The single local metadata worker fills missing codec flags progressively. Remote flags wait for authorized probing.
 
-[Library search](library-search.md) also retains album, album artist, date/year and
-disc/discnumber from the same probe, with container precedence and 160 characters
-per field. Only these eight allowed tags form the lowercase search text; filenames
-are included separately without directories. Search-only changes advance the queue
-presentation revision, while absent tags preserve the filename fallback unchanged.
+[Search](library-search.md) indexes eight lowercase tags including album, album
+artist, date/year and disc/discnumber, plus filenames without directories.
+Tag slots retain blanks for sorting. Older sparse rows use display-confirmed
+keys or the filename. Search changes advance the queue revision.
 
 Duration uses the first audio stream, then container. Truncate finite
 0..u32::MAX seconds. Rows/totals show `mm:ss` below
 one hour, else `HH:mm:ss`. `library_duration.rs` sums all occurrences, independent
 of search/TRIM/FADE. Unknown: `--:--`; partial totals: `+`; empty: `00:00`.
 Durations refresh on queue revisions. `analysis/analysis.sqlite3` also holds bounded
-`media_v2` rows (50,000): title, search tags and duration. Local keys include
+`media_v2` rows (50,000): title, search tags, duration and a nullable lossless flag. Local keys include
 device/inode, size, mtime and ctime; they are freshness hints, not content hashes.
-Changed/inaccessible files cannot reuse rows; current cover still probes separately.
+On new facts, a bounded worker can match exact file bytes including tags using SHA-256 (512 MiB, two seconds). This lets renamed or copied files reuse labels without confusing retags with identical audio. Changed bytes, missing links or budget exhaustion fall back to probing. Inaccessible files cannot supply local hits. Current artwork still probes separately.
 Storage errors fall back to probing; database security/size limits remain shared.
 
 ## Key Files
@@ -74,24 +66,19 @@ Storage errors fall back to probing; database security/size limits remain shared
 `metadata::tests`: generated tagged MP3/FLAC, embedded PNG, missing tags/art,
 malformed duration/input, Unicode/bidi/length limits, oversized/video rejection, symlinks,
 FIFO, forbidden network references, cancellation, replacement and source bytes.
-Restart cache tests cover probe bypass, changed file facts, cancellation and profile
-isolation; storage rejects bad durations, oversized text and bidi controls.
+Restart tests cover byte-identical copies, offline playlist switches, cache eviction, account isolation and cancellation. The Jellyfin loopback suite restores labels without login. SQLite rejects bad durations, oversized text and bidi controls.
 `artwork::tests`: square presentation, clearing, invalid-buffer fallback and pending
 handover without placeholder flashes, including rapid changes and missing covers.
 `native_processing_preview`: cover pixels/yellow LED in both palettes at 1x/2x.
-2026-10-23: 225 workspace tests passed; native previews at 1x/2x passed.
-`cached_library_startup_timing`: 1,024 duplicate occurrences loaded in 16 ms,
-66.4 MiB test-process RSS. This excludes UI/GPU and cold physical-disk costs.
-Isolated software UI: first X11 window mapped in 589 ms; idle X11/Wayland
-295/280 MiB, above 200 MiB. Instant/glitch-free startup remains unproven.
+Debug timings for 5,000 rows (excludes UI and cold disk): 76 ms local duplicates,
+141 ms distinct offline network references, 145 ms playlist, 131 ms return.
+Earlier software UI idle X11/Wayland 295/280 MiB exceeded 200 MiB.
 
 ## Edge Cases
 
 Duplicate paths have separate IDs; the next cover is retained only while MIX prepares it.
 Oversized tags can reject the probe entirely; cover decode failure preserves valid
-tags. Only the first usable attached picture is selected. Helpers are existing
-FFmpeg prerequisites; serde_json reuses the pinned workspace version. Missing
-helpers never fail audio playback. Timed-out optional probing is not retried until
+tags. Only the first usable attached picture is selected. Missing helpers preserve playback. Timed-out optional probing is not retried until
 reopen/re-add. Local filesystem open/metadata calls retain OS I/O latency limits.
 
 ## Related Docs

@@ -25,6 +25,7 @@ export function Library({
   run,
   scan,
   play,
+  jellyfin,
 }: {
   local?: Snapshot;
   peer?: Snapshot["link"]["peer"];
@@ -33,6 +34,7 @@ export function Library({
   run: (op: string, data?: object) => Promise<void>;
   scan: React.ReactNode;
   play: (index: number) => void;
+  jellyfin: () => void;
 }) {
   const [selection, setSelection] = useState<number[]>([]);
   const [query, setQuery] = useState("");
@@ -67,8 +69,11 @@ export function Library({
 
   return (
     <>
-      <View style={ui.spread}>
+      <View style={[ui.spread, { flexWrap: "wrap" }]}>
         <Text style={ui.heading}>Library</Text>
+        {!selection.length && (
+          <Button text="Jellyfin" label="Browse Jellyfin" press={jellyfin} />
+        )}
         {selection.length ? (
           <Button text="Cancel" press={() => setSelection([])} />
         ) : (
@@ -104,7 +109,7 @@ export function Library({
       )}
       {selection.length > 0 && (
         <Text style={ui.sub}>
-          Remove from this queue only. Scan again to restore.
+          Remove from this queue only. Music files stay unchanged.
         </Text>
       )}
       {!!local &&

@@ -96,3 +96,8 @@ test("Library centers a loaded occurrence and waits for missing desktop pages", 
   assert.equal(libraryOffset(49999, 50000, 400, 66), 50000 * 66 - 400);
   assert.equal(libraryOffset(1, 2, 400, 66), 0);
 });
+
+test("remote Jellyfin uses the observed page and row with no source address", () => {
+  const service = { page: 27, intent: { activate: 3 } };
+  assert.deepEqual(JSON.parse(remote(3, 7, { service })), [3, 7, { service }]);
+});

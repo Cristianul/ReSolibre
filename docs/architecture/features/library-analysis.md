@@ -14,11 +14,12 @@ Use the `library-analysis` profile in `tools/check_docs.py`.
 
 **Analyze all** includes hidden rows. **Analyze selected** prioritizes fresh
 checks of visible selected IDs. Both skip disconnected rows with a warning.
-It snapshots up to 50,000 entries and queues full original
-spectrogram/tempo analysis and shows completed, failed and pending counts. While
-active, **Cancel** shows the pending count. Opening a folder (including mounts), [network imports](network-playback.md)
-and reconnects queue full analysis for added or reconnected tracks. Removed entries are discarded. An individual failure does not stop the
-batch. Right-click **Analyze** uses the same typed scheduler without selecting,
+Explicit batches cover up to 50,000 entries. **Cancel** counts active and
+queued jobs. Folder imports (including mounts), [network imports](network-playback.md)
+and reconnects admit one background track at a time in import order, pausing
+250 ms between jobs. Deferred work adds no badge or pending count. Scrolling
+does not schedule work. Removal drops pending IDs. Failures allow continuation.
+Right-click **Analyze** uses the same typed scheduler without selecting,
 seeking or playing the row. It works while playback is stopped or on another track.
 
 Import and Analyze all reuse valid full reports after access and file-fact checks.
@@ -38,7 +39,7 @@ row, including after Stop, and removed/unknown IDs are rejected. Pending inspect
 can resume after playback navigation; closing cancels only its foreground work.
 The artwork chart button also remains available while the displayed track is stopped.
 
-A separate badge model leaves search, scroll, selection and open row menus intact.
+Badge updates refresh visible matches only when filtering on analysis or BPM.
 The chart icon is green/cyan for complete, muted for queued/running, and has
 a red X for failure. Its three bars grow and shrink independently while running;
 queued and finished states are static. Hidden/offscreen rows, minimized windows,
@@ -51,22 +52,22 @@ facts reuse a bounded content-identity index; older caches and changed/new files
 hashed once without decoding. Every lookup rechecks read access and regular-file facts.
 Rhythm-only, missing, changed-audio, corrupt and evicted results remain unmarked.
 Fresh session attempts take precedence over late restoration; removed IDs are ignored.
-Only badge observations reach the session from this restoration worker.
+Only badge status and optional measured BPM reach the session from this worker.
 
 One scheduler owns full analysis, with only one decoder active. Background batches
 yield between files to automatic current/next rhythm preparation. Playback navigation
 cancels/reaps the batch job and resumes it after current-track work. Current rhythm
 (excerpt then full timeline) has highest analysis priority. Starting playback
-automatically queues a full report check for the current occurrence; enabling
-MIX also queues the actual next occurrence. Cached completed reports are reused.
+prioritizes the current and predicted next occurrence even with MIX off.
+Navigation defers interrupted automatic work. Shuffle and
+repeat govern lookahead. MIX alone requests a separate next rhythm probe.
 Each playback generation revalidates the retained source before reuse, so a
 replaced recording at the same queue occurrence cannot keep an old result.
-Current full analysis runs before next full analysis, and both overtake unrelated
-Library batches after rhythm preparation. Full jobs yield while two streams
-overlap, then resume after handover. A requested current plot retains its
-foreground priority. Transport stays independent. Stop cancels pending
-analysis; closing the diagnostics window cancels only its own explicit request.
-Batch work continues if Library is hidden. Shutdown cancels and reaps owned workers.
+Current and next precede unrelated jobs after rhythm preparation. Full jobs
+yield during overlap and resume after handover. A requested current plot
+keeps priority. Stop and Cancel discard deferred work. Closing diagnostics
+cancels only its explicit request. Hiding Library keeps work running.
+Shutdown cancels and reaps workers.
 
 All completed/opened reports retain small facts; only five recent plots stay cached.
 Active playback/views can also pin a shared report. Known evicted plots reload on a
@@ -99,9 +100,10 @@ preservation. A seeded stale cache proves explicit Analyze decodes again and rep
 full/rhythm results; a restarted batch preserves seeded full results. Compiled UI pointer tests cover off-track menu identity, independent
 badge updates, filtered Analyze all and cancellation. Native Library captures cover
 palettes, Unicode and scale. Run workspace tests, Clippy and the Library preview cases
-with the documented native environment. Workspace verification: 194 tests passed
-(36 opt-in cases excluded), plus 13 Python probe checks; Clippy, formatting and docs
-checks passed. Five native checks passed: Library on X11 at 1x/2x and Wayland,
+with the documented native environment. Scheduling tests cover 1,900 IDs,
+rapid skips, cancellation and repeated imports. Earlier verification passed
+194 workspace tests (36 opt-in excluded), 13 Python probes, Clippy, formatting
+and docs. Five native checks passed across Library on X11 at 1x/2x and Wayland,
 plus diagnostics journeys at 1x/2x. Software-rendered diagnostics peaked at
 364/383 MiB, above the existing 200 MiB target; this is not resource acceptance.
 Performance/device/platform gates in the

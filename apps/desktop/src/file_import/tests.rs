@@ -163,6 +163,8 @@ fn drops_share_menu_and_preserve_playback_until_replace() {
     pump(&main, &controller, &host, || main.get_drop_menu());
     let playlist = host.borrow().test_window();
     assert!(playlist.get_drop_menu());
+    main.invoke_drop_choice(7);
+    assert!(main.get_drop_menu());
     assert!(main.get_playing());
     ui_tests::click(&playlist, "Add music");
     pump(&main, &controller, &host, || {
@@ -235,6 +237,53 @@ fn drops_share_menu_and_preserve_playback_until_replace() {
     });
     assert_eq!(main.get_tracks().row_count(), 1);
     assert!(!main.get_drop_menu());
+    host.borrow_mut().close();
+}
+
+/// A temporary playlist must neither force nor suppress a decision about the real Library.
+#[test]
+fn import_uses_library_behind_playlists() {
+    i_slint_backend_testing::init_no_event_loop();
+    let fixture = Fixture::new();
+    let track = ui_tests::write_ui_fixture(&fixture.0);
+    let main = PlayerWindow::new().unwrap();
+    let session = Session::start(AudioOutput::Silent).unwrap();
+    let controller = Rc::new(RefCell::new(presentation::Controller::new(session)));
+    presentation::connect(&main, &controller);
+    let inbox = controller.borrow().import_inbox();
+    let host = playlist_window::connect(&main, inbox.clone(), Default::default());
+    main.show().unwrap();
+
+    controller.borrow_mut().submit(
+        &main,
+        Command::Playlists(Some(vec![track.clone(); 2].into())),
+    );
+    pump(&main, &controller, &host, || {
+        main.get_tracks().row_count() == 2
+    });
+    inbox
+        .borrow_mut()
+        .receive(track.clone(), Target::Player, (20., 30.));
+    pump(&main, &controller, &host, || {
+        main.get_tracks().row_count() == 1
+    });
+    assert!(!main.get_drop_menu());
+    assert!(controller.borrow().snapshot().library.is_none());
+
+    controller
+        .borrow_mut()
+        .submit(&main, Command::Playlists(Some(Default::default())));
+    pump(&main, &controller, &host, || {
+        main.get_tracks().row_count() == 0
+    });
+    inbox
+        .borrow_mut()
+        .receive(track.clone(), Target::Player, (20., 30.));
+    pump(&main, &controller, &host, || main.get_drop_menu());
+    main.invoke_drop_choice(-1);
+    let snapshot = controller.borrow().snapshot();
+    assert!(snapshot.tracks.is_empty());
+    assert_eq!(snapshot.library.unwrap().paths.as_ref(), &[track]);
     host.borrow_mut().close();
 }
 
@@ -379,6 +428,10 @@ fn open_imports_the_visible_folder_and_rejects_stale_paths() {
     assert_eq!(main.get_tracks().row_count(), 1);
     path.set_accessible_value(fixture.0.to_str().unwrap());
     ui_tests::click(&picker, "Open");
+    pump(&main, &controller, &host, || library.get_drop_menu());
+    assert!(main.get_playing());
+    assert_eq!(main.get_tracks().row_count(), 1);
+    ui_tests::click(&library, "Add music");
     pump(&main, &controller, &host, || {
         main.get_tracks().row_count() == 2
     });

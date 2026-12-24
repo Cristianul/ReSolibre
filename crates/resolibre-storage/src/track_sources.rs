@@ -3,6 +3,12 @@
 use crate::{AnalysisCache, CacheError, audio_identity::AudioIdentity};
 use rusqlite::{OptionalExtension, params};
 
+/// Only the tempo is needed alongside a validated complete Library badge.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TrackBadge {
+    pub bpm: Option<f64>,
+}
+
 impl AnalysisCache {
     /// Avoids reading audio during startup when this profile has no full reports to restore.
     pub fn has_tracks(&self) -> Result<bool, CacheError> {
@@ -60,8 +66,13 @@ impl AnalysisCache {
         transaction.commit().map_err(|_| CacheError)
     }
 
-    /// Validates one bounded full report without changing descriptive labels or retaining the plot.
+    /// Report whether a complete, validated analysis is available.
     pub fn has_track(&self, identity: &AudioIdentity) -> Result<bool, CacheError> {
+        Ok(self.track_badge(identity)?.is_some())
+    }
+
+    /// Extract only filter data during the existing validation pass, without retaining plots.
+    pub fn track_badge(&self, identity: &AudioIdentity) -> Result<Option<TrackBadge>, CacheError> {
         let bytes: Option<Vec<u8>> = self
             .connection
             .query_row(
@@ -72,14 +83,17 @@ impl AnalysisCache {
             .optional()
             .map_err(|_| CacheError)?;
         let Some(bytes) = bytes else {
-            return Ok(false);
+            return Ok(None);
         };
-        let valid = serde_json::from_slice(&bytes)
+        let report = serde_json::from_slice(&bytes)
             .ok()
-            .is_some_and(|report| crate::validation::track(&report));
-        if !valid {
+            .filter(crate::validation::track);
+        let Some(report) = report else {
             self.remove(identity, 2)?;
-        }
-        Ok(valid)
+            return Ok(None);
+        };
+        Ok(Some(TrackBadge {
+            bpm: report.tempo.bpm,
+        }))
     }
 }

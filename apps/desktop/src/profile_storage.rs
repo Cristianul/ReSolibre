@@ -22,7 +22,7 @@ pub fn default_directory() -> Result<PathBuf, &'static str> {
 }
 
 /// Rejects a replaced app root; OS-configured parent directories remain trusted.
-fn check_directory(directory: &Path) -> Result<bool, &'static str> {
+pub(crate) fn check_directory(directory: &Path) -> Result<bool, &'static str> {
     match directory.symlink_metadata() {
         Ok(metadata) if metadata.is_dir() && !profile_files::linked(&metadata) => Ok(true),
         Ok(_) => Err("Invalid application storage directory"),
@@ -32,7 +32,7 @@ fn check_directory(directory: &Path) -> Result<bool, &'static str> {
 }
 
 /// Creates only application storage with private permissions, never a music-relative path.
-fn ensure_directory(directory: &Path) -> Result<(), &'static str> {
+pub(crate) fn ensure_directory(directory: &Path) -> Result<(), &'static str> {
     if !check_directory(directory)? {
         profile_files::create_directory(directory)
             .map_err(|_| "Cannot create application storage")?;
@@ -69,6 +69,16 @@ pub fn read(directory: &Path, name: &str, limit: u64) -> Result<Option<Vec<u8>>,
 
 /// Syncs a private atomic replacement; pre-rename failure preserves the previous file.
 pub fn write(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
+    publish(directory, name, bytes, true)
+}
+
+/// Publish a new playlist without replacing a file created concurrently.
+pub fn create(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
+    publish(directory, name, bytes, false)
+}
+
+/// Sync the complete temporary file before publishing its directory entry.
+fn publish(directory: &Path, name: &str, bytes: &[u8], replace: bool) -> Result<(), &'static str> {
     ensure_directory(directory)?;
     let target = directory.join(name);
     if let Ok(metadata) = target.symlink_metadata()
@@ -87,8 +97,14 @@ pub fn write(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), &'static 
             .map_err(|_| "Cannot write application settings")?;
         file.sync_all()
             .map_err(|_| "Cannot flush application settings")?;
-        profile_files::replace(&temporary, &target)
-            .map_err(|_| "Cannot replace application settings")?;
+        if replace {
+            profile_files::replace(&temporary, &target)
+                .map_err(|_| "Cannot replace application settings")?;
+        } else {
+            fs::hard_link(&temporary, &target)
+                .map_err(|_| "Cannot create playlist in this folder")?;
+            fs::remove_file(&temporary).map_err(|_| "Cannot clean playlist transaction")?;
+        }
         profile_files::sync_directory(directory).map_err(|_| "Cannot flush settings directory")
     })();
     if result.is_err() {
