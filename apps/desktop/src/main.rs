@@ -1,5 +1,7 @@
 //! Local desktop composition; core/native modules own playback and queue decisions.
 
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod analysis_window;
 mod artwork;
 mod devices;

@@ -10,10 +10,10 @@ import install_desktop
 
 
 class LauncherChecks(unittest.TestCase):
-    """Keep renamed launchers usable without replacing unrelated entries or following destination links."""
+    """Keep the application identity stable and reject linked destinations."""
 
-    def test_renamed_launcher_and_owned_previous_install(self):
-        """Install the current identity, remove only this checkout's old launcher, and preserve foreign ones."""
+    def test_refresh_launcher_and_icon(self):
+        """Refresh the existing entry in place, leaving neighboring launchers alone."""
         with tempfile.TemporaryDirectory(prefix='resolibre-launcher-') as temporary:
             root = Path(temporary) / 'checkout with spaces'
             binary = root / 'target/debug/resolibre-desktop'
@@ -30,18 +30,20 @@ class LauncherChecks(unittest.TestCase):
             previous.write_text(f'[Desktop Entry]\nName=ReSolibre\nExec={old_command}\n')
             old_icon = data / 'icons/hicolor/256x256/apps/resolibre.png'
             old_icon.parent.mkdir(parents=True)
-            old_icon.write_bytes(asset.read_bytes())
+            old_icon.write_bytes(b'old icon')
             with patch.object(install_desktop, 'ROOT', root), patch.dict(os.environ, {'XDG_DATA_HOME': str(data), 'PATH': ''}):
                 install_desktop.main()
                 contents = (data / 'applications/resolibre.desktop').read_text()
                 self.assertIn('Name=ReSolibre\n', contents)
                 self.assertIn(f'Exec={install_desktop.exec_argument(binary)}\n', contents)
                 self.assertIn('StartupWMClass=resolibre\n', contents)
-                self.assertFalse(previous.exists())
-                self.assertFalse(old_icon.exists())
+                self.assertIn('Terminal=false\n', contents)
+                self.assertIn(f'Icon={old_icon}\n', contents)
+                self.assertEqual(old_icon.read_bytes(), asset.read_bytes())
+                previous = data / 'applications/other.desktop'
                 previous.write_text('[Desktop Entry]\nName=ReSolibre\nExec=/other/checkout/player\n')
                 install_desktop.main()
-                self.assertTrue(previous.exists())
+                self.assertIn('Exec=/other/checkout/player', previous.read_text())
                 previous.unlink()
                 previous.symlink_to(data / 'applications/resolibre.desktop')
                 install_desktop.main()

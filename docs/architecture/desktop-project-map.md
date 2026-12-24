@@ -1,12 +1,12 @@
 # Desktop map
 
-[Rules](../../apps/desktop/AGENTS.md) · [Devices](features/mobile.md)
+[Setup](../development/installers.md) · [Rules](../../apps/desktop/AGENTS.md) · [Mobile](features/mobile.md)
 
 | Path | Purpose |
 | --- | --- |
 | [Entry](../../apps/desktop/src/main.rs) | Launch |
 | [Windows](../development/windows-native.md) | Native |
-| [Reset](features/profile-reset.md) | Cache/profile |
+| [Reset](features/profile-reset.md) | Profile |
 | [EQ](features/named-eq-presets.md) | Presets |
 | [Bindings](../../apps/desktop/src/presentation.rs) | [TRIM/FADE](features/playback-edges.md) |
 | [Windows](features/detachable-playlist.md) | Grouping |
