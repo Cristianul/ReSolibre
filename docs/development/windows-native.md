@@ -13,7 +13,8 @@ The [delivery target](../architecture/target/delivery-and-licensing.md) owns pac
 ## Current Behavior
 
 The native MSVC build produces `resolibre-desktop.exe`. It uses the shared Slint
-UI, session, queue, EQ, metadata and original-audio analysis. No WSL is involved.
+UI. Release checks the GUI subsystem for console-free startup. Debug keeps a console.
+Session, queue, EQ, metadata and original-audio analysis are shared. No WSL is involved.
 [Live Spectrum](../architecture/features/live-spectrum.md) uses the runtime's
 native bandpass/RMS filters, with shared bands/timing and no extra plugin DLL.
 Full-track analysis and its spectrogram remain separate.

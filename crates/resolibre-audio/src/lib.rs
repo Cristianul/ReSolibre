@@ -348,6 +348,24 @@ impl LocalPlayer {
         self.set_option(c"demuxer-max-back-bytes", c"16MiB")
     }
 
+    /// Once the stream opens, its size and validator determine the read-ahead budget.
+    fn extend_network_read_ahead(&mut self) {
+        let Input::Network(source) = &self.input else {
+            return;
+        };
+        let Some(buffer) = source.playback_buffer() else {
+            return;
+        };
+        let Some(limit) = buffer.extended_read_ahead() else {
+            return;
+        };
+
+        let command = ["set", "demuxer-max-bytes", &limit.to_string()];
+        if self.command(&command, "network read-ahead").is_err() {
+            eprintln!("warn: extended network read-ahead unavailable");
+        }
+    }
+
     /// Applies a closed configuration; unsupported safety options fail startup.
     fn configure(&mut self, output: AudioOutput) -> Result<(), PlaybackError> {
         let options = [
@@ -546,6 +564,7 @@ impl LocalPlayer {
             }
             ffi::EVENT_FILE_LOADED => {
                 self.loaded = true;
+                self.extend_network_read_ahead();
                 Ok(Some(PlaybackEvent::Loaded))
             }
             ffi::EVENT_END_FILE => {

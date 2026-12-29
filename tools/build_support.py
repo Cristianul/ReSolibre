@@ -169,6 +169,21 @@ def windows_runtime(root, environment):
     return files
 
 
+def check_windows_gui(executable):
+    """Reject console releases before staging or launching the desktop player."""
+    with executable.open("rb") as binary:
+        header = binary.read(64)
+        offset = int.from_bytes(header[60:64], "little")
+        if header[:2] != b"MZ" or not 64 <= offset <= 1024 * 1024:
+            raise BuildError("Invalid Windows player header.")
+        binary.seek(offset)
+        pe = binary.read(94)
+
+    # Subsystem is 68 bytes into the optional header after the 24-byte PE/COFF prefix.
+    if pe[:6] != b"PE\0\0\x64\x86" or pe[92:94] != b"\x02\x00":
+        raise BuildError("Windows release must be an x64 GUI application.")
+
+
 def stage_windows_runtime(files, executable):
     """Place required runtime files beside the built executable, so launch does not depend on PATH."""
     for source in files:
@@ -238,6 +253,8 @@ def main(profile, arguments=None):
         print(f"Building ReSolibre: {system} / {target} / {profile}", flush=True)
         subprocess.run(command, cwd=ROOT, env=environment, check=True)
         executable = executable_path(cargo, target, profile, environment)
+        if system == "Windows" and profile == "release":
+            check_windows_gui(executable)
         stage_windows_runtime(runtime, executable)
         stage_detector_licenses(ROOT, executable)
         print(f"Built: {executable}", flush=True)

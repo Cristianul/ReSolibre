@@ -6,6 +6,9 @@ use slint::Model as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+#[cfg(all(test, windows))]
+mod redraw_tests;
+
 #[derive(Default)]
 pub struct PlaylistHost {
     window: Option<PlaylistWindow>,

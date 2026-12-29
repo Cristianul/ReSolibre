@@ -90,9 +90,9 @@ reporting or writes to music. Pages request 12 items, imports 100. Desktop group
 up to 32 albums, falling back to individual queries. It retries transient page
 failures twice and shrinks oversized pages (2 MiB JSON cap). Metadata precedes
 optional PNGs (256 KiB, 160 px). Navigation cancels imports and images.
-Desktop uses strong ETags for cache and MIX tempo matching. Without one,
-analysis and crossfades work. TRIM/FADE accepts the same stream's complete
-playback buffer (≤48 MiB) or a separate copy with a matching strong ETag.
+Desktop cache and MIX tempo matching need strong ETags. Analysis and crossfades
+also work without one. TRIM/FADE needs a matching strong ETag for separate
+copies or a full playback buffer (48 MiB, 96 MiB without a strong ETag).
 Changed sizes or validators fail network seeks.
 
 ## Related Docs

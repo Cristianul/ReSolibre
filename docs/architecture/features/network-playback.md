@@ -38,10 +38,10 @@ late retries. Imports reconnect offline descendants. System media hides tags/art
 Previews skip MIX. Hold-scan stays local. TRIM/FADE needs matching file facts
 and audio stream for imports or the complete playback buffer for previews.
 
-Desktop streams (including Jellyfin) read ahead while playing. Per deck, mpv
-targets 900 s with 48 MiB forward and 16 MiB back. Files ≤48 MiB also retain
-original blocks in RAM for repeat seeks. Unread or evicted data needs network
-access. Probes skip playback buffering.
+Per deck, mpv targets 900 s, 48 MiB forward and 16 MiB back. Files ≤48 MiB
+also retain original blocks in RAM. Only Jellyfin without a strong ETag
+raises both forward and block limits to 96 MiB for files in (48, 96] MiB.
+Uncached seeks need network access. Probes skip buffering.
 
 Import and Reconnect check [cache](analysis-cache.md) after login and file access.
 Keys use account, address, size and timestamps, plus SMB file ID or SSH host key.

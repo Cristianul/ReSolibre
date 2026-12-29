@@ -141,6 +141,19 @@ class BuildChecks(unittest.TestCase):
             with self.assertRaisesRegex(build.BuildError, "must be x86_64"):
                 build.windows_runtime(root, environment)
 
+    def test_windows_release_rejects_console_and_truncated_headers(self):
+        """Only a GUI player can launch from a shortcut without allocating a console."""
+        with tempfile.TemporaryDirectory() as temporary:
+            player = Path(temporary) / "player.exe"
+            prefix = b"MZ" + bytes(58) + (64).to_bytes(4, "little")
+            pe = b"PE\0\0\x64\x86" + bytes(86)
+            for subsystem in (b"", b"\x03\x00"):
+                player.write_bytes(prefix + pe + subsystem)
+                with self.assertRaises(build.BuildError):
+                    build.check_windows_gui(player)
+            player.write_bytes(prefix + pe + b"\x02\x00")
+            build.check_windows_gui(player)
+
     def test_windows_build_failure_never_stages_or_runs(self):
         """A failed compiler propagates its status and cannot launch a stale executable."""
         with patch.object(build.platform, "system", return_value="Windows"), patch.object(build.platform, "machine", return_value="AMD64"):

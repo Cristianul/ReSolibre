@@ -1,5 +1,10 @@
 //! Local desktop composition; core/native modules own playback and queue decisions.
 
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(test)),
+    windows_subsystem = "windows"
+)]
+
 mod analysis_window;
 mod artwork;
 mod devices;
@@ -104,6 +109,10 @@ fn run(use_x11: bool) -> Result<(), &'static str> {
     if use_x11 {
         window_snap::select_x11()?;
     }
+    let windows = window_group::SharedGroup::default();
+    #[cfg(windows)]
+    window_group::select_backend(&windows)?;
+
     let window = PlayerWindow::new().map_err(|_| "Cannot create desktop window")?;
     slint::set_xdg_app_id(window.global::<Branding>().get_app_id())
         .map_err(|_| "Cannot register desktop application identity")?;
@@ -117,7 +126,6 @@ fn run(use_x11: bool) -> Result<(), &'static str> {
     window.set_initializing(true);
     presentation::connect(&window, &controller);
     devices::connect(&window, &controller);
-    let windows = window_group::SharedGroup::default();
     let playlist =
         playlist_window::connect(&window, controller.borrow().import_inbox(), windows.clone());
     let themes = themes::connect(&window, windows.clone());

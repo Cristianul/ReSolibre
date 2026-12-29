@@ -80,6 +80,7 @@ fn test_recording() -> (Source, UnixStream) {
         probe_budget: None,
         has_open_facts: false,
         smb: false,
+        jellyfin: false,
         buffer: Default::default(),
         playback_key: Default::default(),
     };
@@ -91,7 +92,7 @@ fn test_recording() -> (Source, UnixStream) {
 #[cfg(unix)]
 fn buffered_short_reads_and_seeks() {
     let (source, mut peer) = test_recording();
-    let cache = PlaybackBuffer::new(5, None).unwrap();
+    let cache = PlaybackBuffer::new(5, None, false).unwrap();
     assert!(source.buffer.set(std::sync::Arc::new(cache)).is_ok());
     peer.write_all(b"\0\0\0\x02ab\0\0\0\x03cde").unwrap();
     source.offset.store(3, Ordering::Release);
@@ -344,8 +345,12 @@ fn loopback() {
             return;
         }
         let (music, rows) = jellyfin_songs(root);
-        if matches!(case.as_str(), "buffered_edges" | "preview_edges") {
-            buffered_edges(&music, &rows[0], case == "preview_edges");
+        if matches!(
+            case.as_str(),
+            "buffered_edges" | "preview_edges" | "large_edges"
+        ) {
+            let duration = if case == "large_edges" { 281.0 } else { 12.0 };
+            buffered_edges(&music, &rows[0], case == "preview_edges", duration);
             return;
         }
         if case == "service_queue" {
@@ -1200,7 +1205,7 @@ fn jellyfin_reader_ports() {
 }
 
 /// An unstamped Jellyfin response can safely supply edges from its own complete bytes.
-fn buffered_edges(music: &Directory, song: &catalog::Row, preview: bool) {
+fn buffered_edges(music: &Directory, song: &catalog::Row, preview: bool, duration: f64) {
     use crate::session::EdgeStatus;
     use resolibre_core::playback_edges::{EdgeAction, FadeMode, PlaybackEdges};
 
@@ -1226,7 +1231,7 @@ fn buffered_edges(music: &Directory, song: &catalog::Row, preview: bool) {
     });
     assert_eq!(view.edges, settings);
     assert!((view.trim_start - 1.95).abs() < 0.1);
-    assert!((view.trim_end.unwrap() - 10.05).abs() < 0.1);
+    assert!((view.trim_end.unwrap() - (duration - 1.95)).abs() < 0.1);
     session.submit(Action::SetPlaying(false)).unwrap();
     wait(&session, "pause", |s| s.state == SessionState::Paused);
     for (seconds, expected) in [(7., 7.), (0., 1.95)] {

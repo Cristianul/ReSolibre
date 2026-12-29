@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const MAX_BYTES: u64 = 48 * 1024 * 1024;
+const UNSTAMPED_JELLYFIN_BYTES: u64 = 96 * 1024 * 1024;
 
 /// Only the demux thread fills blocks. A seek never waits for the analysis reader.
 pub(crate) struct PlaybackBuffer {
@@ -17,8 +18,14 @@ pub(crate) struct PlaybackBuffer {
 
 impl PlaybackBuffer {
     /// Reserve just the block table. Larger files use the rolling demux cache alone.
-    pub(super) fn new(size: u64, facts: Option<[u8; 32]>) -> Option<Self> {
-        if !(1..=MAX_BYTES).contains(&size) {
+    pub(super) fn new(size: u64, facts: Option<[u8; 32]>, jellyfin: bool) -> Option<Self> {
+        // Without a strong ETag a second transfer cannot establish playback identity.
+        let limit = if jellyfin && facts.is_none() {
+            UNSTAMPED_JELLYFIN_BYTES
+        } else {
+            MAX_BYTES
+        };
+        if !(1..=limit).contains(&size) {
             return None;
         }
         let blocks = (0..size.div_ceil(CHUNK)).map(|_| OnceLock::new()).collect();
@@ -27,6 +34,11 @@ impl PlaybackBuffer {
             facts,
             blocks,
         })
+    }
+
+    /// Only extended buffers need more forward packet space to reach the final block.
+    pub(crate) fn extended_read_ahead(&self) -> Option<u64> {
+        (self.size > MAX_BYTES).then_some(UNSTAMPED_JELLYFIN_BYTES)
     }
 
     /// Fetch a missing aligned block once, then return only the requested portion.
@@ -106,14 +118,28 @@ mod tests {
     use super::*;
     use std::io::Read;
 
+    /// Only unstamped Jellyfin streams may retain more than the standard 48 MiB.
+    #[test]
+    fn extended_buffer_requires_unstamped_jellyfin() {
+        let small = PlaybackBuffer::new(MAX_BYTES, None, true).unwrap();
+        assert_eq!(small.extended_read_ahead(), None);
+        assert!(PlaybackBuffer::new(MAX_BYTES + 1, Some([1; 32]), true).is_none());
+        assert!(PlaybackBuffer::new(MAX_BYTES + 1, None, false).is_none());
+
+        let large = PlaybackBuffer::new(96 << 20, None, true).unwrap();
+        assert_eq!(large.extended_read_ahead(), Some(96 << 20));
+        assert!(large.blocks.iter().all(|block| block.get().is_none()));
+        assert!(PlaybackBuffer::new((96 << 20) + 1, None, true).is_none());
+    }
+
     /// A partial or cancelled transfer cannot become an analysis input. No bytes cross streams.
     #[test]
     fn snapshots_are_complete_bounded_and_private() {
-        assert!(PlaybackBuffer::new(0, None).is_none());
-        assert!(PlaybackBuffer::new(MAX_BYTES + 1, None).is_none());
+        assert!(PlaybackBuffer::new(0, None, false).is_none());
+        assert!(PlaybackBuffer::new(MAX_BYTES + 1, None, false).is_none());
         let size = CHUNK + 1;
-        let first = PlaybackBuffer::new(size, None).unwrap();
-        let other = PlaybackBuffer::new(size, None).unwrap();
+        let first = PlaybackBuffer::new(size, None, false).unwrap();
+        let other = PlaybackBuffer::new(size, None, false).unwrap();
         first.blocks[1].set(vec![9]).unwrap();
         let cancel = AtomicBool::new(true);
         assert!(first.snapshot(&cancel).is_err());

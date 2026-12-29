@@ -14,15 +14,18 @@ Queue traversal, EQ, persistence or future named playlists.
 Library is the session track list; `playlist_*` names remain internal. Its host shares the session. Library and EQ default to visible. LIB toggles Library; its thin top inset and passive margins/footer drag, with no title or X.
 EQ collapses without bypassing DSP. Main Close shuts down owned hosts and audio/storage.
 
-X11/XWayland hosts share the main player's ICCCM leader/group. Only main appears
-in Alt+Tab/taskbar/pager; auxiliary hosts request EWMH/KDE exclusion flags. The
-registry owns setup/remapping, deferring native access until window events finish.
-Owned auxiliaries declare `WM_TRANSIENT_FOR` as well as the client leader: the WM
-minimizes/restores them with main and raises them together. Hidden Library stays hidden.
-Focus/click restacking retains keyboard focus; the WM may keep auxiliaries above main. Library/Themes share `window_group.rs`; future hosts register there.
+X11/XWayland hosts share the player's ICCCM leader/group. EWMH/KDE flags keep
+auxiliaries out of Alt+Tab/taskbar/pager. Library/Themes register in `window_group.rs`,
+which applies hints after events and remaps. `WM_TRANSIENT_FOR` groups minimize,
+restore and raise with main. Hidden Library stays hidden. Focus/click restacking
+preserves keyboard focus. The WM may keep auxiliaries above main.
 Hidden/minimized peers stay put. Eight 16 ms checks cover WM click-to-raise ordering,
 reject stale activation, then stop. No focus stealing or always-on-top state.
 Native Wayland leaves stacking/switcher grouping to the compositor.
+
+On Windows, winit stops after one redraw. To keep Library animations from
+freezing the player, `window_group/windows.rs` handles pending player paints
+before owned auxiliary paints.
 
 `PlaylistPanel` shares [queue gestures](playlist-interactions.md) and actions.
 Open, Search, analysis and totals share one row with a seamless 16 px bottom inset.
@@ -56,6 +59,8 @@ of main. X11 uses live decorated extents, zero frameless extents and explicit gr
 - `apps/desktop/src/window_snap/test_window.rs`: shared native test surfaces.
 
 ## Tests
+
+Windows: run ignored `animated_library_keeps_player_rendering` alone for frame counts across hide/show.
 
 Compiled controls exercise default visibility, independent toggles, shared model
 updates, scroll, close and edits through the production worker. Geometry checks cover all

@@ -5,8 +5,70 @@ use slint::ComponentHandle;
 use slint::winit_030::{WinitWindowAccessor, winit};
 use std::cell::RefCell;
 use std::rc::Rc;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Gdi::{RDW_NOCHILDREN, RDW_UPDATENOW, RedrawWindow};
+use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible, MSG, WM_PAINT};
 use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GWLP_HWNDPARENT, SetWindowLongPtrW};
+use winit::platform::windows::EventLoopBuilderExtWindows;
+
+/// Service pending player paint before winit ends a dispatch pass on an auxiliary redraw.
+pub fn select_backend(group: &SharedGroup) -> Result<(), &'static str> {
+    let owner = Rc::downgrade(group);
+    let mut warned = false;
+    let mut builder =
+        winit::event_loop::EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
+    builder.with_msg_hook(move |message| {
+        // SAFETY: winit lends its Win32 MSG for the duration of this callback.
+        let message = unsafe { &*message.cast::<MSG>() };
+        // winit 0.30 stops polling after one redraw. An animated owned window stays
+        // above its owner and can win every WM_PAINT before the next dispatch pass.
+        if message.message == WM_PAINT
+            && let Some(group) = owner.upgrade()
+            && paint_player(&group, message.hwnd).is_err()
+            && !warned
+        {
+            warned = true;
+            eprintln!("warn: cannot service pending player paint");
+        }
+        false
+    });
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .with_winit_event_loop_builder(builder)
+        .select()
+        .map_err(|_| "Cannot start Windows display")
+}
+
+/// Flush only an existing paint request for the live owner of a registered auxiliary.
+fn paint_player(group: &SharedGroup, source: HWND) -> Result<(), ()> {
+    let player = {
+        let group = group.borrow();
+        let Some((_, player)) = group
+            .configured
+            .iter()
+            .flatten()
+            .find(|(child, _)| *child == source.0 as isize)
+        else {
+            return Ok(());
+        };
+        if group.main.as_ref().and_then(|main| main()) != Some(*player) {
+            return Ok(());
+        }
+        HWND(*player as _)
+    };
+
+    // SAFETY: the live player belongs to this UI thread. Release all group borrows before
+    // synchronous dispatch, which may call our own window listeners.
+    unsafe {
+        if IsWindowVisible(player).as_bool() && !IsIconic(player).as_bool() {
+            return RedrawWindow(Some(player), None, None, RDW_UPDATENOW | RDW_NOCHILDREN)
+                .ok()
+                .map_err(|_| ());
+        }
+    }
+    Ok(())
+}
 
 pub type SharedGroup = Rc<RefCell<WindowGroup>>;
 type Configure = Box<dyn Fn(isize) -> Option<isize>>;

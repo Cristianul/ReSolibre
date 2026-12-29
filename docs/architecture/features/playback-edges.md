@@ -43,8 +43,8 @@ Imported [network audio](network-playback.md) uses the current analysis copy
 with a 15-second decode deadline. Separate transfers require matching file facts
 and audio stream. Jellyfin can instead measure the complete playback buffer
 even without a strong ETag. Results belong to the same open stream and selection.
-Previews only measure a complete playback buffer. The worker copies up to 48 MiB
-into a private temporary file, with an independent read cursor. After 4 s without
+Previews need a full buffer. Workers copy up to 48 MiB (96 MiB for Jellyfin
+without a strong ETag) to a private file with its own cursor. After 4 s without
 the next block or 120 s total waiting, previews keep original bounds and Jellyfin
 imports fall back to independent analysis. Remote seeks retain stream identity.
 Audio heard before measurement completes uses the original bounds and bypassed

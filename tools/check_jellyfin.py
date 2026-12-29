@@ -232,7 +232,7 @@ def check(binary, directory, cert):
                 check_catalog(server, directory, password)
             if cert:
                 run(binary, directory, "reject", scheme, server.server_port, "", password)
-            cases = ["buffered_edges", "preview_edges", "service_queue", "denied", "redirect", "large", "invalid", "cancel_login", "bad_range", "journey", "capture"]
+            cases = ["buffered_edges", "large_edges", "preview_edges", "service_queue", "denied", "redirect", "large", "invalid", "cancel_login", "bad_range", "journey", "capture"]
             if not cert:
                 cases.append("timeout")
             for case in cases:
@@ -244,7 +244,10 @@ def check(binary, directory, cert):
                     server.audio = (directory / "beat.wav").read_bytes()
                 if case in ("buffered_edges", "preview_edges"):
                     server.audio = (directory / "silence.wav").read_bytes()
-                test = {"buffered_edges": "buffered_edges", "preview_edges": "preview_edges", "service_queue": "service_queue", "bad_range": "failure", "journey": "journey", "capture": "capture",
+                if case == "large_edges":
+                    server.audio = (directory / "large_edges.flac").read_bytes()
+                    require((48 << 20) < len(server.audio) <= (96 << 20), "wrong large edge fixture size")
+                test = {"buffered_edges": "buffered_edges", "large_edges": "large_edges", "preview_edges": "preview_edges", "service_queue": "service_queue", "bad_range": "failure", "journey": "journey", "capture": "capture",
                         "cancel_login": "cancel_login"}.get(case, "reject")
                 run(binary, directory, test, scheme, server.server_port, "", password, cert)
                 require(server.logins == 1 and not server.unexpected, "unexpected Jellyfin request")
@@ -375,6 +378,13 @@ def main():
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
                         "sine=duration=8,adelay=2000:all=1,apad=pad_dur=2",
                         str(directory / "silence.wav")], check=True, timeout=15)
+        # Two independent seeded channels keep this 281-second FLAC above 48 MiB.
+        noise = ("anoisesrc=r=48000:d=277:a=0.02:s=1[left];"
+                 "anoisesrc=r=48000:d=277:a=0.02:s=2[right];"
+                 "[left][right]amerge=inputs=2,adelay=2000:all=1,apad=pad_dur=2")
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", noise,
+                        "-sample_fmt", "s32", str(directory / "large_edges.flac")],
+                       check=True, timeout=30)
         cert = directory / "test.pem"
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                         "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",

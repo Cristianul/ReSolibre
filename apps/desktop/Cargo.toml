@@ -25,6 +25,7 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Secu
 slint-build = { version = "=1.18.1", default-features = false, features = ["compat-1-18"] }
 
 [dev-dependencies]
+tempfile = "=3.27.0"
 i-slint-backend-testing = { version = "=1.18.1", features = ["renderer-software"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 

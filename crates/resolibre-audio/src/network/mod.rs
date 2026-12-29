@@ -41,6 +41,7 @@ pub struct NetworkTrack {
     request: Vec<u8>,
     has_open_facts: bool,
     smb: bool,
+    jellyfin: bool,
 }
 
 impl NetworkTrack {
@@ -146,6 +147,7 @@ impl NetworkTrack {
                 request: Vec::new(),
                 has_open_facts: false,
                 smb,
+                jellyfin: is_jellyfin(address),
             });
         }
         if scheme == "sftp" && user.is_empty() {
@@ -192,6 +194,7 @@ impl NetworkTrack {
             request: bytes,
             has_open_facts: smb || scheme == "sftp" || is_jellyfin(address),
             smb,
+            jellyfin: is_jellyfin(address),
         })
     }
 }
@@ -270,6 +273,7 @@ pub(crate) struct Source {
     probe_budget: Option<AtomicU64>,
     has_open_facts: bool,
     smb: bool,
+    jellyfin: bool,
     buffer: std::sync::OnceLock<std::sync::Arc<PlaybackBuffer>>,
     playback_key: std::sync::OnceLock<[u8; 32]>,
 }
@@ -296,6 +300,7 @@ impl Source {
             probe_budget: None,
             has_open_facts: track.has_open_facts,
             smb: track.smb,
+            jellyfin: track.jellyfin,
             buffer: Default::default(),
             playback_key: Default::default(),
         });
@@ -389,8 +394,11 @@ impl Source {
             let _ = self.playback_key.set(key);
         }
         if self.probe_budget.is_none()
-            && let Some(buffer) =
-                PlaybackBuffer::new(self.size.load(Ordering::Acquire), self.edge_key())
+            && let Some(buffer) = PlaybackBuffer::new(
+                self.size.load(Ordering::Acquire),
+                self.edge_key(),
+                self.jellyfin,
+            )
         {
             let _ = self.buffer.set(std::sync::Arc::new(buffer));
         }
