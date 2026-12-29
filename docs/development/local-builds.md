@@ -6,7 +6,7 @@ Building the current player locally for a debugger or optimized use.
 
 ## Do Not Read For
 
-OS porting, installers or distribution packaging. Use the
+OS porting, [installers](installers.md) or distribution packaging. Use the
 [delivery target](../architecture/target/delivery-and-licensing.md) for those decisions.
 
 ## Current Behavior

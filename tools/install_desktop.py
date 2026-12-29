@@ -22,6 +22,17 @@ def exec_argument(value):
     return desktop_string('"' + quoted + '"')
 
 
+def desktop_entry(command, icon):
+    """Share the same application identity between checkout and system installations."""
+    return (
+        "[Desktop Entry]\nType=Application\nName=ReSolibre\n"
+        "GenericName=Music Player\nComment=Play your local music\n"
+        f"Exec={command}\nIcon={desktop_string(icon)}\n"
+        "Terminal=false\nCategories=AudioVideo;Audio;Player;\n"
+        "StartupWMClass=resolibre\nStartupNotify=true\n"
+    )
+
+
 def main():
     """Register only ReSolibre-owned files; require an existing binary and absolute XDG root."""
     binary = ROOT / "target/debug/resolibre-desktop"
@@ -44,13 +55,7 @@ def main():
     if libraries.is_dir():
         arguments = ["/usr/bin/env", f"LD_LIBRARY_PATH={libraries}", *arguments]
     command = " ".join(exec_argument(argument) for argument in arguments)
-    contents = (
-        "[Desktop Entry]\nType=Application\nName=ReSolibre\n"
-        "GenericName=Music Player\nComment=Play your local music\n"
-        f"Exec={command}\nIcon={desktop_string(icon)}\n"
-        "Terminal=false\nCategories=AudioVideo;Audio;Player;\n"
-        "StartupWMClass=resolibre\nStartupNotify=true\n"
-    )
+    contents = desktop_entry(command, icon)
     shutil.copyfile(ROOT / "apps/desktop/ui/assets/resolibre.png", icon)
     entry.write_text(contents, encoding="utf-8")
     if shutil.which("update-desktop-database"):

@@ -83,6 +83,9 @@ READING_FLOWS = {
         TARGET + "core-and-platforms.md",
         LOCAL_PLAYBACK,
     ),
+    "desktop-installers": DESKTOP_CONTEXT + VERIFICATION + (
+        "docs/development/installers.md", TARGET + "delivery-and-licensing.md",
+    ),
     "local-builds": CORE_CONTEXT + DESKTOP_CONTEXT + VERIFICATION + (
         "docs/development/local-builds.md",
     ),

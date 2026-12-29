@@ -25,7 +25,7 @@ need separate verification.
 The native Windows prototype and PowerShell build were requested and implemented
 on 2026-10-24. Reuse shared playback/UI; isolate retained-file access, pipes,
 profile storage and window APIs. See [current scope and limits](../../development/windows-native.md).
-This does not approve an installer, bundled distribution or Live Spectrum port.
+Local [Windows and Linux installers](../../development/installers.md) are approved.
 
 ## License and third-party material
 
